@@ -101,6 +101,14 @@ REGISTRATION_TEMPLATES = RegistrationTemplates(
     bold_ref=_TEMPLATES / "mni152_bold_ref_2mm.nii.gz",
 )
 
+SYMMETRIC_TEMPLATES = RegistrationTemplates(
+    brain_1mm=_TEMPLATES / "mni152_T1w_1mm_brain_symmetric.nii.gz",
+    brain_2mm=_TEMPLATES / "mni152_T1w_2mm_brain_symmetric.nii.gz",
+    brain_mask_2mm=_TEMPLATES
+    / "mni152_T1w_2mm_brain_mask_symmetric_dil.nii.gz",  # Dilated mask
+    bold_ref=_TEMPLATES / "mni152_bold_ref_2mm.nii.gz",
+)
+
 FSL_RESOURCES = FSL(bbr_schedule=_ROOT / "configs" / "flirt_bbr_schedule.sch")
 
 
@@ -204,6 +212,7 @@ __all__ = [
     "BRAIN_EXTRACTION_TEMPLATES",
     "FSL_RESOURCES",
     "REGISTRATION_TEMPLATES",
+    "SYMMETRIC_TEMPLATES",
     "get_atlas",
     "resolve_atlas",
 ]
