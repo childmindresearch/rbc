@@ -38,7 +38,7 @@ def _dummy(workdir: Path, name: str) -> Path:
     return p
 
 
-def _make_anat_outputs(w: Path) -> AnatomicalOutputs:
+def _make_anat_outputs(w: Path, *, vmhc: bool = False) -> AnatomicalOutputs:
     return AnatomicalOutputs(
         brain=_dummy(w, "brain.nii.gz"),
         brain_mask=_dummy(w, "brain_mask.nii.gz"),
@@ -49,6 +49,8 @@ def _make_anat_outputs(w: Path) -> AnatomicalOutputs:
         wm_bbr_mask=_dummy(w, "wm_bbr_mask.nii.gz"),
         anat_to_template_xfm=_dummy(w, "anat_to_template_xfm.nii.gz"),
         template_to_anat_xfm=_dummy(w, "template_to_anat_xfm.nii.gz"),
+        anat_to_symtemplate_xfm=_dummy(w, "anat_to_sym_xfm.nii.gz") if vmhc else None,
+        symtemplate_to_anat_xfm=_dummy(w, "sym_to_anat_xfm.nii.gz") if vmhc else None,
     )
 
 
@@ -162,6 +164,25 @@ class TestExportAnatomical:
         assert len(mni_files) == 1
         assert "T1w" in mni_files[0]
         assert "desc-brain" in mni_files[0]
+
+    def test_vmhc_exports_symmetric_transforms(
+        self, anat_bids: Bids, workdir: Path, pipe_ctx: RunContext
+    ) -> None:
+        """Symmetric transforms are exported only when present."""
+        export_anatomical(anat_bids, _make_anat_outputs(workdir, vmhc=True))
+        names = [p.name for p in pipe_ctx.output_dir.rglob("*.*")]
+        assert len(names) == 11
+        sym = [n for n in names if "MNI152NLin6Sym" in n]
+        assert len(sym) == 2
+        assert any("from-T1w_to-MNI152NLin6Sym" in n for n in sym)
+        assert any("from-MNI152NLin6Sym_to-T1w" in n for n in sym)
+
+    def test_no_vmhc_exports_no_symmetric_transforms(
+        self, anat_bids: Bids, workdir: Path, pipe_ctx: RunContext
+    ) -> None:
+        """Default outputs contain no symmetric-space files."""
+        export_anatomical(anat_bids, _make_anat_outputs(workdir))
+        assert not [p for p in pipe_ctx.output_dir.rglob("*.*") if "NLin6Sym" in p.name]
 
 
 # ---------------------------------------------------------------------------

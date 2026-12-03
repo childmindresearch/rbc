@@ -85,3 +85,27 @@ def export_anatomical(anat: Bids, outputs: AnatomicalOutputs) -> None:
     )
     mni = anat.derive(space=TemplateSpace.MNI152NLIN6ASYM)
     mni.save(outputs.brain_tpl, suffix=Suffix.T1W, desc="brain")
+
+    # Registration to symmetric template for VMHC
+    if (
+        outputs.anat_to_symtemplate_xfm is not None
+        and outputs.symtemplate_to_anat_xfm is not None
+    ):
+        anat.save(
+            outputs.anat_to_symtemplate_xfm,
+            suffix="xfm",
+            extra={
+                "from": "T1w",
+                "to": TemplateSpace.MNI152NLIN6SYM,
+                "mode": "image",
+            },
+        )
+        anat.save(
+            outputs.symtemplate_to_anat_xfm,
+            suffix="xfm",
+            extra={
+                "from": TemplateSpace.MNI152NLIN6SYM,
+                "to": "T1w",
+                "mode": "image",
+            },
+        )
