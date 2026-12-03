@@ -83,14 +83,14 @@ def single_session_preprocess(
     4. WM boundary mask for BBR coregistration.
     5. ANTs registration to standard-space template (forward + inverse
        composite warps).
-    6. (Optional) ANTs registration to standard-sapce symmetric template (forward +
-    inverse composite warps) for VMHC derivative computation.
+    6. (Optional, ``vmhc``) ANTs registration to the standard-space symmetric
+       template (forward + inverse composite warps) for VMHC.
 
     Args:
         in_t1w: Raw T1w image to preprocess.
         brain_extraction_templates: Brain extraction template bundle.
         registration_template: Brain template for ANTs registration.
-        vmhc: Boolean flag to enable symmetric brain template registration
+        vmhc: Also register to the symmetric template (for VMHC).
 
     Returns:
         All output paths bundled in an :class:`AnatomicalOutputs` tuple.
@@ -112,11 +112,15 @@ def single_session_preprocess(
         registration_template=registration_template,
     )
 
+    anat_to_symtemplate_xfm = sym_template_to_anat_xfm = None
     if vmhc:
-        symmetric_transforms = ants_registration(
+        _logger.info("Registration of T1w to symmetric template (ANTs)")
+        sym_transforms = ants_registration(
             in_file=extracted_t1w.brain,
             registration_template=SYMMETRIC_TEMPLATES.brain_1mm,
         )
+        anat_to_symtemplate_xfm = sym_transforms.anat_to_template
+        sym_template_to_anat_xfm = sym_transforms.template_to_anat
 
     return AnatomicalOutputs(
         brain=extracted_t1w.brain,
@@ -128,6 +132,6 @@ def single_session_preprocess(
         wm_bbr_mask=wm_bbr,
         anat_to_template_xfm=transforms.anat_to_template,
         template_to_anat_xfm=transforms.template_to_anat,
-        anat_to_symtemplate_xfm=symmetric_transforms.anat_to_template if vmhc else None,
-        symtemplate_to_anat_xfm=symmetric_transforms.template_to_anat if vmhc else None,
+        anat_to_symtemplate_xfm=anat_to_symtemplate_xfm,
+        symtemplate_to_anat_xfm=sym_template_to_anat_xfm,
     )
