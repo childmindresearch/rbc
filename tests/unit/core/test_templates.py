@@ -12,7 +12,7 @@ from rbc_resources import SYMMETRIC_TEMPLATES
 @pytest.mark.parametrize("name", ["brain_2mm", "brain_mask_2mm"])
 def test_2mm_grid_mirror_symmetric(name: str) -> None:
     """91 x-voxels, origin at index 45, grid mirror-symmetric about midline."""
-    img = nib.load(getattr(SYMMETRIC_TEMPLATES, name))
+    img = nib.nifti1.load(getattr(SYMMETRIC_TEMPLATES, name))
     assert img.shape[0] == 91
 
     # World x=0 maps to voxel index 45; voxel axis x is aligned with world x.
@@ -24,7 +24,7 @@ def test_2mm_grid_mirror_symmetric(name: str) -> None:
 
 def test_2mm_mask_shares_grid_with_brain() -> None:
     """Mask and brain have identical shape and affine."""
-    brain = nib.load(SYMMETRIC_TEMPLATES.brain_2mm)
-    mask = nib.load(SYMMETRIC_TEMPLATES.brain_mask_2mm)
+    brain = nib.nifti1.load(SYMMETRIC_TEMPLATES.brain_2mm)
+    mask = nib.nifti1.load(SYMMETRIC_TEMPLATES.brain_mask_2mm)
     assert brain.shape == mask.shape
     np.testing.assert_allclose(brain.affine, mask.affine)
