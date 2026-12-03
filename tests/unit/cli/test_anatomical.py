@@ -64,17 +64,10 @@ class TestAnatomicalArgs:
         )
 
 
-class TestAnatomicalVmhcFlag:
-    """Tests for the --vmhc flag."""
-
-    def test_vmhc_default_off(self) -> None:
-        """VMHC is disabled unless requested."""
-        args = create_parser().parse_args(["anatomical", "/input", "-o", "/output"])
-        assert args.vmhc is False
-
-    def test_vmhc_flag_enables(self) -> None:
-        """--vmhc enables the symmetric registration."""
-        args = create_parser().parse_args(
-            ["anatomical", "/input", "-o", "/output", "--vmhc"]
-        )
-        assert args.vmhc is True
+@pytest.mark.parametrize(
+    ("extra", "expected"), [([], False), (["--vmhc"], True)], ids=["off", "on"]
+)
+def test_vmhc_flag(extra: list[str], *, expected: bool) -> None:
+    """--vmhc is off by default and enabled by the flag."""
+    args = create_parser().parse_args(["anatomical", "/input", "-o", "/output", *extra])
+    assert args.vmhc is expected
