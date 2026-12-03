@@ -33,8 +33,10 @@ _logger = logging.getLogger(__name__)
 def process_session(
     session: SessionTables,
     pipe_ctx: RunContext,
+    *,
     brain_extraction_templates: BrainExtractionTemplates = BRAIN_EXTRACTION_TEMPLATES,
     registration_template: Path = REGISTRATION_TEMPLATES.brain_1mm,
+    vmhc: bool = False,
 ) -> AnatomicalOutputs:
     """Run anatomical preprocessing for one session.
 
@@ -43,6 +45,7 @@ def process_session(
         pipe_ctx: RunContext bound to this subject/session.
         brain_extraction_templates: Brain extraction template bundle.
         registration_template: Brain template for ANTs registration.
+        vmhc: Also register T1w to the symmetric template (for VMHC).
 
     Returns:
         The last :class:`AnatomicalOutputs` (for use by downstream workflows).
@@ -54,6 +57,7 @@ def process_session(
             in_t1w=anat_run.path,
             brain_extraction_templates=brain_extraction_templates,
             registration_template=registration_template,
+            vmhc=vmhc,
         )
         anat = pipe_ctx.bids(datatype=Datatype.ANAT, entities=anat_run.entities)
         export_anatomical(anat, outputs)
@@ -71,6 +75,7 @@ def run(
     filters: Filters,
     brain_extraction_templates: BrainExtractionTemplates = BRAIN_EXTRACTION_TEMPLATES,
     registration_template: Path = REGISTRATION_TEMPLATES.brain_1mm,
+    vmhc: bool = False,
     runner_config: RunnerConfig | None = None,
 ) -> None:
     """Run the anatomical pipeline for all matching subjects/sessions.
@@ -81,6 +86,7 @@ def run(
         filters: Participant/session/task filters.
         brain_extraction_templates: Brain extraction template bundle.
         registration_template: Brain template for ANTs registration.
+        vmhc: Also register T1w to the symmetric template (for VMHC).
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -114,6 +120,7 @@ def run(
             pipe_ctx,
             brain_extraction_templates=brain_extraction_templates,
             registration_template=registration_template,
+            vmhc=vmhc,
         )
         pipe_ctx.ensure_dataset_description()
 
