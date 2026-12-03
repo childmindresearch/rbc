@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from rbc.cli import anatomical
+from rbc.cli.main import create_parser
 from rbc_resources import BRAIN_EXTRACTION_TEMPLATES, REGISTRATION_TEMPLATES
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ class TestAnatomicalArgs:
             brain_extraction_reg_mask=None,
             anat_template=None,
             ants_threads=1,
+            vmhc=False,
         )
 
     def test_parser_from_namespace(self, anat_namespace: argparse.Namespace) -> None:
@@ -60,3 +62,19 @@ class TestAnatomicalArgs:
             args.brain_extraction_templates.registration_mask
             == BRAIN_EXTRACTION_TEMPLATES.registration_mask
         )
+
+
+class TestAnatomicalVmhcFlag:
+    """Tests for the --vmhc flag."""
+
+    def test_vmhc_default_off(self) -> None:
+        """VMHC is disabled unless requested."""
+        args = create_parser().parse_args(["anatomical", "/input", "-o", "/output"])
+        assert args.vmhc is False
+
+    def test_vmhc_flag_enables(self) -> None:
+        """--vmhc enables the symmetric registration."""
+        args = create_parser().parse_args(
+            ["anatomical", "/input", "-o", "/output", "--vmhc"]
+        )
+        assert args.vmhc is True
