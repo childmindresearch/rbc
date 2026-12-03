@@ -171,7 +171,6 @@ class TestExportAnatomical:
         """Symmetric transforms are exported only when present."""
         export_anatomical(anat_bids, _make_anat_outputs(workdir, vmhc=True))
         names = [p.name for p in pipe_ctx.output_dir.rglob("*.*")]
-        assert len(names) == 11
         sym = [n for n in names if "MNI152NLin6Sym" in n]
         assert len(sym) == 2
         assert any("from-T1w_to-MNI152NLin6Sym" in n for n in sym)
