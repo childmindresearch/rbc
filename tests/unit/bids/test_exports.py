@@ -7,12 +7,14 @@ actually runs. This catches bugs like unsanitized atlas or regressor names.
 from __future__ import annotations
 
 from dataclasses import field
+from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import Mock
 
 import pytest
 
 from rbc.bids.anatomical import export_anatomical
-from rbc.bids.functional import export_functional
+from rbc.bids.functional import export_functional, resolve_functional
 from rbc.bids.metrics import export_metrics
 from rbc.bids.qc import export_qc
 from rbc.context import RunContext
@@ -21,8 +23,6 @@ from rbc.workflows.functional import FunctionalOutputs
 from rbc.workflows.metrics import MetricsOutputs
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from rbc.bids import Bids
 
 
@@ -237,6 +237,57 @@ class TestExportFunctional:
         export_functional(func_bids, outputs, regressors=regs)
         saved = list(pipe_ctx.output_dir.rglob("*.*"))
         assert len(saved) == 18
+
+    def test_symmetric_outputs_exported(
+        self, func_bids: Bids, workdir: Path, pipe_ctx: RunContext
+    ) -> None:
+        """Symmetric BOLD and mask are written under the symmetric space."""
+        regs = ["36-parameter"]
+        outputs = _make_func_outputs(workdir, regs)._replace(
+            sym_cleaned_bold={"36-parameter": _dummy(workdir, "sym_bold.nii.gz")},
+            sym_brain_mask=_dummy(workdir, "sym_mask.nii.gz"),
+        )
+        mni = export_functional(func_bids, outputs, regressors=regs)
+        names = sorted(
+            p.name
+            for p in pipe_ctx.output_dir.rglob("*.*")
+            if "space-MNI152NLin6Sym" in p.name
+        )
+        assert len(names) == 2
+        assert names[0].endswith("desc-bold_mask.nii.gz")
+        assert "reg-36parameter" in names[1]
+        assert "desc-preproc" in names[1]
+        assert names[1].endswith("_bold.nii.gz")
+        assert "space-MNI152NLin6Asym" in mni.path(suffix="bold").name
+
+
+class TestResolveFunctionalVmhc:
+    """Tests for the vmhc option on resolve_functional."""
+
+    def test_default_skips_symmetric_xfm(self) -> None:
+        """Without vmhc, the symmetric warp is not queried."""
+        anat_q = Mock()
+        inputs = resolve_functional(anat_q, Mock())
+        assert "anat_to_symtemplate" not in inputs
+
+    def test_vmhc_resolves_symmetric_xfm(self) -> None:
+        """With vmhc, the T1w-to-symmetric warp is queried."""
+        anat_q = Mock()
+        inputs = resolve_functional(anat_q, Mock(), vmhc=True)
+        assert "anat_to_symtemplate" in inputs
+        assert anat_q.expect.call_args.kwargs["extra"]["to"] == "MNI152NLin6Sym"
+
+    def test_missing_symmetric_xfm_hints_at_anatomical(self) -> None:
+        """A missing symmetric warp says how to produce it."""
+
+        def expect(*_: object, **kwargs: dict[str, str]) -> Path:
+            if kwargs.get("extra", {}).get("to") == "MNI152NLin6Sym":
+                raise FileNotFoundError("missing")
+            return Path("found")
+
+        anat_q = Mock(expect=Mock(side_effect=expect))
+        with pytest.raises(FileNotFoundError, match="rbc anatomical --vmhc"):
+            resolve_functional(anat_q, Mock(), vmhc=True)
 
 
 # ---------------------------------------------------------------------------
