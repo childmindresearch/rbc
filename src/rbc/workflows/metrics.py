@@ -150,7 +150,7 @@ def single_session_metrics(
         )
 
     # 6. VMHC on smoothed BOLD in symmetric template space
-    # Deviation from C-PAC: compute_vmhc zeroes the map outside the brain mask;
+    # Deviation from C-PAC: compute_vmhc zeroes the map outside the brain mask
     vmhc_path: Path | None = None
     if vmhc:
         assert sym_cleaned_bold is not None  # noqa: S101
