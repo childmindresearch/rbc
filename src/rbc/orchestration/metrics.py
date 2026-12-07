@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
     from rbc.bids import Bids
     from rbc.bids.metrics import MetricsInputs
-    from rbc.workflows.functional import FunctionalOutputs
-    from rbc.workflows.metrics import MetricsOutputs
 
 _logger = logging.getLogger(__name__)
 
@@ -39,42 +37,6 @@ def _read_header_tr(nifti_path: Path) -> float:
         raise ValueError(msg)
     _logger.info("TR: %.4f s (from NIfTI header)", tr)
     return tr
-
-
-def process_run(
-    mni: Bids,
-    *,
-    func_outputs: FunctionalOutputs,
-    tr: float,
-    regressor: str,
-    atlas_files: Mapping[str, Path],
-    fwhm: float,
-) -> MetricsOutputs:
-    """Run metrics for a single regressor on a single BOLD run.
-
-    Used by ``orchestration.all`` to process in-memory functional outputs.
-
-    Args:
-        mni: MNI-space Bids builder for this run.
-        func_outputs: Functional outputs (in-memory from ``all`` pipeline).
-        tr: Repetition time in seconds.
-        regressor: Regressor name.
-        atlas_files: Mapping of atlas labels to resolved NIfTI file paths.
-        fwhm: Smoothing kernel FWHM in mm.
-
-    Returns:
-        Metrics outputs for this run/regressor.
-    """
-    outputs = single_session_metrics(
-        regressed_bold=func_outputs.regressed_bold[regressor],
-        cleaned_bold=func_outputs.cleaned_bold[regressor],
-        template_brain_mask=func_outputs.template_brain_mask,
-        tr=tr,
-        atlas_files=atlas_files,
-        fwhm=fwhm,
-    )
-    export_metrics(mni, outputs, regressor=regressor, atlases=list(atlas_files))
-    return outputs
 
 
 def _resolve_sessions(
@@ -103,7 +65,7 @@ def _resolve_sessions(
     """
     sessions = []
     errors: dict[str, None] = {}  # ordered set: regressors often share a mask
-    for _, group in df.group_by(SUB_SES_QUERY):
+    for _, group in df.group_by(SUB_SES_QUERY, maintain_order=True):
         sub: str = group["sub"][0]
         ses: str | None = group["ses"][0] or None
         pipe_ctx = RunContext(sub=sub, ses=ses, output_dir=output_dir)
