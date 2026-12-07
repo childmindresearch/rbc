@@ -54,6 +54,7 @@ class MetricsArgs(BaseArgs):
     task: str | None
     regressor: Sequence[Literal["36-parameter", "aCompCor"]]
     tr: float | None
+    vmhc: bool = False
 
     @classmethod
     def validate_namespace(cls, ns: argparse.Namespace) -> MetricsArgs:
@@ -69,6 +70,7 @@ class MetricsArgs(BaseArgs):
             task=ns.task,
             regressor=ns.regressor,
             tr=ns.tr,
+            vmhc=ns.vmhc,
         )
 
 
@@ -85,6 +87,7 @@ def main(args: MetricsArgs) -> int:
         atlas_files=args.atlas_files,
         fwhm=args.fwhm,
         tr=args.tr,
+        vmhc=args.vmhc,
         runner_config=RunnerConfig(
             runner=args.runner,
             verbose=bool(args.verbose),
@@ -121,7 +124,7 @@ def register_command(
         "--fwhm",
         type=float,
         default=6.0,
-        help="Smoothing kernel FWHM in mm.",
+        help="Smoothing kernel FWHM in mm. Also smooths the BOLD for --vmhc.",
     )
     parser.add_argument(
         "--task",
@@ -143,6 +146,14 @@ def register_command(
         type=float,
         default=None,
         help="Repetition time in seconds. Overrides NIfTI header value for ALFF.",
+    )
+    parser.add_argument(
+        "--vmhc",
+        action="store_true",
+        help=(
+            "Also compute voxel-mirrored homotopic connectivity (VMHC). "
+            "Requires `rbc functional --vmhc` outputs. Off by default."
+        ),
     )
 
     parser.set_defaults(func=lambda args: main(MetricsArgs.validate_namespace(args)))

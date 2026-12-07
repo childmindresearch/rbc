@@ -32,6 +32,7 @@ def base_args(tmp_path: Path) -> argparse.Namespace:
         fwhm=6.0,
         regressor=["36-parameter"],
         tr=None,
+        vmhc=False,
         tmp_dir=None,
         ants_threads=1,
     )
