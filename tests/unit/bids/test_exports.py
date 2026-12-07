@@ -15,7 +15,7 @@ import pytest
 
 from rbc.bids.anatomical import export_anatomical
 from rbc.bids.functional import export_functional, resolve_functional
-from rbc.bids.metrics import export_metrics
+from rbc.bids.metrics import export_metrics, resolve_metrics
 from rbc.bids.qc import export_qc
 from rbc.context import RunContext
 from rbc.workflows.anatomical import AnatomicalOutputs
@@ -346,6 +346,51 @@ class TestExportMetrics:
         export_metrics(mni, outputs, regressor="aCompCor", atlases=atlases)
         saved = list(pipe_ctx.output_dir.rglob("*.*"))
         assert len(saved) == 13
+
+    def test_vmhc_exported_in_symmetric_space(
+        self, func_bids: Bids, workdir: Path, pipe_ctx: RunContext
+    ) -> None:
+        """The VMHC map is written under the symmetric space."""
+        mni = func_bids.derive(space="MNI152NLin6Asym")
+        outputs = _make_metrics_outputs(workdir, ["aal"])._replace(
+            vmhc=_dummy(workdir, "vmhc.nii.gz")
+        )
+        export_metrics(mni, outputs, regressor="36-parameter", atlases=["aal"])
+        names = [
+            p.name
+            for p in pipe_ctx.output_dir.rglob("*.*")
+            if "space-MNI152NLin6Sym" in p.name
+        ]
+        assert len(names) == 1
+        assert names[0].endswith("reg-36parameter_desc-smooth_vmhc.nii.gz")
+
+
+class TestResolveMetricsVmhc:
+    """Tests for the vmhc option on resolve_metrics."""
+
+    def test_default_skips_symmetric_inputs(self) -> None:
+        """Without vmhc, no symmetric derivative is queried."""
+        mni_q = Mock()
+        inputs = resolve_metrics(mni_q, Mock(), regressor="36-parameter")
+        assert "sym_cleaned_bold" not in inputs
+        assert "sym_brain_mask" not in inputs
+        mni_q.derive.assert_not_called()
+
+    def test_vmhc_resolves_symmetric_inputs(self) -> None:
+        """With vmhc, the symmetric BOLD and mask are queried."""
+        mni_q = Mock()
+        inputs = resolve_metrics(mni_q, Mock(), regressor="36-parameter", vmhc=True)
+        mni_q.derive.assert_called_once_with(space="MNI152NLin6Sym")
+        sym_q = mni_q.derive.return_value
+        assert inputs["sym_brain_mask"] is sym_q.expect.return_value
+        assert inputs["sym_cleaned_bold"] is sym_q.expect.return_value
+
+    def test_missing_symmetric_input_hints_at_functional(self) -> None:
+        """A missing symmetric derivative says how to produce it."""
+        mni_q = Mock()
+        mni_q.derive.return_value.expect.side_effect = FileNotFoundError("missing")
+        with pytest.raises(FileNotFoundError, match="rbc functional --vmhc"):
+            resolve_metrics(mni_q, Mock(), regressor="36-parameter", vmhc=True)
 
 
 # ---------------------------------------------------------------------------
