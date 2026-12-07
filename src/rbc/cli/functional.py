@@ -39,6 +39,7 @@ class FunctionalArgs(BaseArgs):
     func_template: Path
     func_template_mask: Path
     func_template_ref: Path
+    vmhc: bool = False
 
     @classmethod
     def validate_namespace(cls, ns: argparse.Namespace) -> FunctionalArgs:
@@ -59,6 +60,7 @@ class FunctionalArgs(BaseArgs):
             func_template_ref=_or_default(
                 ns.func_template_ref, REGISTRATION_TEMPLATES.bold_ref
             ),
+            vmhc=ns.vmhc,
         )
 
 
@@ -77,6 +79,7 @@ def main(args: FunctionalArgs) -> int:
         func_template=args.func_template,
         func_template_mask=args.func_template_mask,
         func_template_ref=args.func_template_ref,
+        vmhc=args.vmhc,
         runner_config=RunnerConfig(
             runner=args.runner,
             verbose=bool(args.verbose),
@@ -115,6 +118,15 @@ def register_command(
         type=float,
         default=None,
         help="Repetition time in seconds. Overrides BIDS sidecar and NIfTI header.",
+    )
+
+    parser.add_argument(
+        "--vmhc",
+        action="store_true",
+        help=(
+            "Also produce cleaned BOLD in symmetric MNI152 space (for VMHC). "
+            "Requires `rbc anatomical --vmhc` outputs. Off by default."
+        ),
     )
 
     templates = parser.add_argument_group("template overrides")
