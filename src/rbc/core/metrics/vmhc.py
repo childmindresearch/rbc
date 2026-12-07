@@ -10,14 +10,50 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import niwrap
 import numpy as np
-from niwrap import afni, fsl
+from niwrap import fsl
 
 from rbc.core.nifti import Volume
 from rbc.core.niwrap import generate_exec_folder
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+_TCORRELATE_METADATA = niwrap.Metadata(
+    id="rbc.3dTcorrelate",
+    name="3dTcorrelate",
+    package="afni",
+    container_image_tag="afni/afni_make_build:AFNI_24.2.06",
+)
+
+
+def _tcorrelate(xset: Path, yset: Path) -> Path:
+    """Voxelwise Pearson correlation of two 4D images with ``3dTcorrelate``.
+
+    The command is built here because NiWrap's ``v_3d_tcorrelate`` puts the
+    options after the datasets, where AFNI ignores them: it then detrends
+    (``-polort 1``) and writes to its default prefix.
+
+    Args:
+        xset: First 4D image. The output takes its grid.
+        yset: Second 4D image.
+
+    Returns:
+        Path to the 3D correlation map.
+    """
+    options = ["-pearson", "-polort", "-1", "-prefix", "vmhc.nii.gz"]
+    execution = niwrap.get_global_runner().start_execution(_TCORRELATE_METADATA)
+    execution.params({"options": options})  # part of the cache key
+    cargs = [
+        "3dTcorrelate",
+        *options,
+        execution.input_file(xset),
+        execution.input_file(yset),
+    ]
+    out_file = execution.output_file("vmhc.nii.gz")
+    execution.run(cargs)
+    return out_file
 
 
 def compute_vmhc(bold: Path, mask: Path) -> Path:
@@ -46,16 +82,9 @@ def compute_vmhc(bold: Path, mask: Path) -> Path:
     )
     assert mirrored.output_image is not None  # noqa: S101
 
-    correlation = afni.v_3d_tcorrelate(
-        xset=bold,
-        yset=mirrored.output_image,
-        pearson=True,
-        polort=-1,
-        prefix="vmhc.nii.gz",
-    )
-    assert correlation.out_file is not None  # noqa: S101
+    correlation = _tcorrelate(bold, mirrored.output_image)
 
-    vmhc = Volume.load(correlation.out_file, dtype=np.float32, expected_ndim=3)
+    vmhc = Volume.load(correlation, dtype=np.float32, expected_ndim=3)
     brain = Volume.load(mask, expected_ndim=3)
     # AFNI and ANTs outputs can disagree on header codes for the same grid.
     vmhc.check_compatible(brain, check_sform=False, check_units=False)
