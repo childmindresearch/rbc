@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from rbc.bids import Bids
+    from rbc.bids.metrics import MetricsInputs
     from rbc.workflows.functional import FunctionalOutputs
     from rbc.workflows.metrics import MetricsOutputs
 
@@ -76,6 +77,61 @@ def process_run(
     return outputs
 
 
+def _resolve_sessions(
+    df: pl.DataFrame,
+    full_df: pl.DataFrame,
+    *,
+    output_dir: Path,
+    regressors: Sequence[str],
+    vmhc: bool,
+) -> list[tuple[RunContext, list[tuple[Bids, str, MetricsInputs]]]]:
+    """Resolve every input up front, failing before any processing.
+
+    Args:
+        df: Filtered table of the BOLD derivatives to process.
+        full_df: Table of all derivatives, to resolve inputs from.
+        output_dir: Directory containing functional derivatives.
+        regressors: Regressor names.
+        vmhc: Also require the symmetric-template BOLD and brain mask.
+
+    Returns:
+        Per session, its context and the ``(mni_q, regressor, inputs)`` of
+        each metrics run.
+
+    Raises:
+        FileNotFoundError: Lists every missing derivative.
+    """
+    sessions = []
+    errors: dict[str, None] = {}  # ordered set: regressors often share a mask
+    for _, group in df.group_by(SUB_SES_QUERY):
+        sub: str = group["sub"][0]
+        ses: str | None = group["ses"][0] or None
+        pipe_ctx = RunContext(sub=sub, ses=ses, output_dir=output_dir)
+
+        jobs = []
+        for deriv_run in discover_derivative_runs(group):
+            mni_q = pipe_ctx.bids(
+                datatype=Datatype.FUNC,
+                entities=deriv_run.entities,
+                space=TemplateSpace.MNI152NLIN6ASYM,
+            )
+            for regressor in regressors:
+                try:
+                    resolved = resolve_metrics(
+                        mni_q, full_df, regressor=regressor, vmhc=vmhc
+                    )
+                except FileNotFoundError as err:
+                    errors[f"sub-{sub} ses-{ses}: {err}"] = None
+                else:
+                    jobs.append((mni_q, regressor, resolved))
+        sessions.append((pipe_ctx, jobs))
+
+    if errors:
+        msg = "Missing functional derivatives:\n" + "\n".join(errors)
+        raise FileNotFoundError(msg)
+    return sessions
+
+
 def run(
     output_dir: Path,
     *,
@@ -84,6 +140,7 @@ def run(
     atlas_files: Mapping[str, Path],
     fwhm: float,
     tr: float | None = None,
+    vmhc: bool = False,
     runner_config: RunnerConfig | None = None,
 ) -> None:
     """Run the metrics pipeline for all matching subjects/sessions.
@@ -95,6 +152,7 @@ def run(
         atlas_files: Mapping of atlas labels to resolved NIfTI file paths.
         fwhm: Smoothing kernel FWHM in mm.
         tr: TR override in seconds, or ``None`` to read from headers.
+        vmhc: Also compute VMHC from the symmetric-space derivatives.
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -115,39 +173,36 @@ def run(
         pl.col("space") == TemplateSpace.MNI152NLIN6ASYM,
     )
 
-    for _, group in tqdm(df.group_by(SUB_SES_QUERY), disable=not verbose):
-        sub: str = group["sub"][0]
-        ses: str | None = group["ses"][0] or None
-        pipe_ctx = RunContext(sub=sub, ses=ses, output_dir=output_dir)
+    sessions = _resolve_sessions(
+        df,
+        full_df,
+        output_dir=output_dir,
+        regressors=regressors,
+        vmhc=vmhc,
+    )
 
-        for deriv_run in discover_derivative_runs(group):
-            mni_q = pipe_ctx.bids(
-                datatype=Datatype.FUNC,
-                entities=deriv_run.entities,
-                space=TemplateSpace.MNI152NLIN6ASYM,
+    for pipe_ctx, jobs in tqdm(sessions, disable=not verbose):
+        for mni_q, regressor, resolved in jobs:
+            run_tr = (
+                tr if tr is not None else _read_header_tr(resolved["regressed_bold"])
             )
-
-            for regressor in regressors:
-                resolved = resolve_metrics(mni_q, full_df, regressor=regressor)
-                run_tr = (
-                    tr
-                    if tr is not None
-                    else _read_header_tr(resolved["regressed_bold"])
-                )
-                outputs = single_session_metrics(
-                    regressed_bold=resolved["regressed_bold"],
-                    cleaned_bold=resolved["cleaned_bold"],
-                    template_brain_mask=resolved["template_brain_mask"],
-                    tr=run_tr,
-                    atlas_files=atlas_files,
-                    fwhm=fwhm,
-                )
-                export_metrics(
-                    mni_q,
-                    outputs,
-                    regressor=regressor,
-                    atlases=list(atlas_files),
-                )
+            outputs = single_session_metrics(
+                regressed_bold=resolved["regressed_bold"],
+                cleaned_bold=resolved["cleaned_bold"],
+                template_brain_mask=resolved["template_brain_mask"],
+                tr=run_tr,
+                atlas_files=atlas_files,
+                fwhm=fwhm,
+                vmhc=vmhc,
+                sym_cleaned_bold=resolved.get("sym_cleaned_bold"),
+                sym_brain_mask=resolved.get("sym_brain_mask"),
+            )
+            export_metrics(
+                mni_q,
+                outputs,
+                regressor=regressor,
+                atlases=list(atlas_files),
+            )
 
         pipe_ctx.ensure_dataset_description()
 
