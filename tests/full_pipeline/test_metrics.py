@@ -39,6 +39,8 @@ def test_single_session_metrics(
         atlas_files={"schaefer_200": get_atlas("schaefer_200")},
     )
     for output in result:
+        if output is None:  # optional outputs, e.g. VMHC when disabled
+            continue
         paths = output.values() if isinstance(output, dict) else [output]
         for path in paths:
             assert Path(path).exists()
