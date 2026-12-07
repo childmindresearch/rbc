@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
-from rbc.bids import Datatype, Suffix, bids_safe_label
+from rbc.bids import Datatype, Suffix, TemplateSpace, bids_safe_label
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -28,6 +28,7 @@ class QCInputs(TypedDict):
     brain_mask: Path
     bold_to_anat_matrix: Path
     template_brain_mask: Path
+    sym_brain_mask: NotRequired[Path]
 
 
 def resolve_qc(
@@ -37,6 +38,7 @@ def resolve_qc(
     deriv_df: pl.DataFrame,
     *,
     regressors: Sequence[str],
+    vmhc: bool = False,
 ) -> QCInputs:
     """Resolve derivatives needed by the QC workflow.
 
@@ -46,11 +48,16 @@ def resolve_qc(
         pipe_ctx: RunContext for anatomical queries.
         deriv_df: DataFrame of derivative outputs.
         regressors: Regressor names.
+        vmhc: Also resolve the symmetric-template brain mask.
 
     Returns:
         Dict with keys matching ``single_session_qc`` parameters.
+
+    Raises:
+        FileNotFoundError: If a required derivative is missing (including the
+            symmetric-template brain mask when ``vmhc`` is set).
     """
-    return {
+    inputs: QCInputs = {
         "template_bold": func_mni.expect(
             deriv_df, suffix=Suffix.BOLD, desc="preproc", extra={"reg": False}
         ),
@@ -94,6 +101,16 @@ def resolve_qc(
             deriv_df, suffix=Suffix.MASK, desc="bold"
         ),
     }
+    if vmhc:
+        sym_q = func_mni.derive(space=TemplateSpace.MNI152NLIN6SYM)
+        try:
+            inputs["sym_brain_mask"] = sym_q.expect(
+                deriv_df, suffix=Suffix.MASK, desc="bold"
+            )
+        except FileNotFoundError as err:
+            msg = f"{err}. Run `rbc functional --vmhc` first."
+            raise FileNotFoundError(msg) from err
+    return inputs
 
 
 def export_qc(
@@ -116,4 +133,11 @@ def export_qc(
             desc="xcp",
             extension=".tsv",
             extra={"reg": bids_safe_label(reg)},
+        )
+    if outputs.sym_qc_file is not None:
+        mni.derive(space=TemplateSpace.MNI152NLIN6SYM).save(
+            outputs.sym_qc_file,
+            suffix="quality",
+            desc="norm",
+            extension=".tsv",
         )
