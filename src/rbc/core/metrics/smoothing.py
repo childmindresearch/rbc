@@ -1,8 +1,8 @@
 """Spatial smoothing of derivative maps.
 
 Applies iterative Gaussian smoothing via AFNI ``3dBlurToFWHM`` to bring
-derivative maps (ALFF, fALFF, ReHo, centrality) to a target spatial
-smoothness within a brain mask.
+derivative maps (ALFF, fALFF, ReHo, centrality) or 4D timeseries (VMHC) to a
+target spatial smoothness within a brain mask.
 """
 
 from __future__ import annotations
@@ -20,18 +20,18 @@ def smooth(
     mask_file: Path,
     fwhm: float = 6.0,
 ) -> Path:
-    """Spatially smooth a 3D map to a target FWHM within a brain mask.
+    """Spatially smooth a 3D map or 4D timeseries to a target FWHM within a brain mask.
 
     Uses AFNI 3dBlurToFWHM to iteratively blur the input until the
     estimated smoothness reaches the requested FWHM.
 
     Args:
-        in_file: 3D NIfTI derivative map to smooth.
+        in_file: 3D NIfTI derivative map or 4D timeseries to smooth.
         mask_file: Binary brain mask; voxels outside are set to zero.
         fwhm: Target full-width at half-maximum in mm.
 
     Returns:
-        Path to the smoothed map.
+        Path to the smoothed image.
     """
     result = afni.v_3d_blur_to_fwhm(
         in_file=in_file,
