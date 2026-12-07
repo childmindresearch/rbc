@@ -195,7 +195,10 @@ class TestProcessSessionAnatInputs:
 class TestAllPipelineAnatHandoff:
     """Tests that all.run() passes anatomical outputs to functional stage."""
 
-    def test_anat_outputs_forwarded_as_anat_inputs(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("vmhc", [True, False])
+    def test_anat_outputs_forwarded_as_anat_inputs(
+        self, tmp_path: Path, *, vmhc: bool
+    ) -> None:
         """all.run() constructs anat_inputs from AnatomicalOutputs fields."""
         from rbc.orchestration import Filters
         from rbc.orchestration.all import run
@@ -211,6 +214,7 @@ class TestAllPipelineAnatHandoff:
             wm_bbr_mask=_FAKE / "wm_bbr.nii.gz",
             anat_to_template_xfm=_FAKE / "anat_to_template.nii.gz",
             template_to_anat_xfm=_FAKE / "template_to_anat.nii.gz",
+            anat_to_symtemplate_xfm=_FAKE / "anat_to_sym.h5" if vmhc else None,
         )
 
         raw_df = pl.DataFrame(
@@ -251,6 +255,7 @@ class TestAllPipelineAnatHandoff:
                 atlas_files={},
                 fwhm=6.0,
                 start_tr=2,
+                vmhc=vmhc,
             )
 
             mock_func.assert_called_once()
@@ -264,6 +269,10 @@ class TestAllPipelineAnatHandoff:
             assert passed_inputs["wm_bbr_mask"] == anat_outputs.wm_bbr_mask
             assert (
                 passed_inputs["anat_to_template"] == anat_outputs.anat_to_template_xfm
+            )
+            assert call_kwargs["vmhc"] is vmhc
+            assert passed_inputs.get("anat_to_symtemplate") == (
+                anat_outputs.anat_to_symtemplate_xfm
             )
 
 
