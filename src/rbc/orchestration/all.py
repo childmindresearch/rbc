@@ -187,6 +187,7 @@ def run(
                 start_tr=start_tr,
                 regressor_set=regressors,
                 mni_brain_mask_2mm=func_template_mask,
+                sym_brain_mask=func_outputs.sym_brain_mask,
             )
             export_qc(mni, qc_outputs, regressors=regressors)
 
