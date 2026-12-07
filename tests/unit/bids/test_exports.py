@@ -410,6 +410,7 @@ class TestExportQC:
         @dataclass
         class _FakeQC:
             qc_file: dict[str, Path] = field(default_factory=dict)
+            sym_qc_file: Path | None = None
 
         mni = func_bids.derive(space="MNI152NLin6Asym")
         qc = _FakeQC(qc_file={"36-parameter": _dummy(workdir, "qc.tsv")})
@@ -427,6 +428,7 @@ class TestExportQC:
         @dataclass
         class _FakeQC:
             qc_file: dict[str, Path] = field(default_factory=dict)
+            sym_qc_file: Path | None = None
 
         regs = ["36-parameter", "aCompCor"]
         mni = func_bids.derive(space="MNI152NLin6Asym")
