@@ -14,15 +14,16 @@ from typing import TYPE_CHECKING
 
 import nibabel as nib
 import numpy as np
+import polars as pl
 from niwrap import fsl
 
 from rbc.bids import TemplateSpace
 from rbc.core.niwrap import generate_exec_folder
 from rbc.core.qc.dvars import dvars_qc_metrics
 from rbc.core.qc.motion import framewise_displacement_jenkinson, motion_qc_metrics
-from rbc.core.qc.registration import registration_qc_metrics
+from rbc.core.qc.registration import RegistrationQCMetrics, registration_qc_metrics
 from rbc.core.qc.xcp import XCPQCMetrics, generate_xcp_qc, passes_rbc_qc, write_xcp_qc
-from rbc_resources import REGISTRATION_TEMPLATES
+from rbc_resources import REGISTRATION_TEMPLATES, SYMMETRIC_TEMPLATES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -39,11 +40,34 @@ class QCOutputs:
         metrics: All 24 XCP-style QC fields for the run.
         qc_file: Path to the written single-row TSV.
         passed: Whether the run passes RBC QC thresholds.
+        sym_qc_file: Path to the symmetric-template normalization TSV
+            (``None`` without VMHC).
     """
 
     metrics: dict[str, XCPQCMetrics] = field(default_factory=dict)
     qc_file: dict[str, Path] = field(default_factory=dict)
     passed: bool = field(default=False)  # Set default to fail
+    sym_qc_file: Path | None = None
+
+
+def _norm_overlap(mask: Path, reference: Path) -> RegistrationQCMetrics:
+    """Overlap between a template-space brain mask and a reference brain.
+
+    Args:
+        mask: Brain mask warped to template space.
+        reference: Reference brain or mask; non-zero voxels count as brain.
+
+    Returns:
+        Overlap metrics of the two masks.
+    """
+    # Resample reference to mask grid if shapes differ.
+    mask_img = nib.nifti1.load(mask)
+    ref_img = nib.nifti1.load(reference)
+    if ref_img.shape[:3] != mask_img.shape[:3]:
+        from nibabel.processing import resample_from_to
+
+        ref_img = resample_from_to(ref_img, mask_img, order=0)
+    return registration_qc_metrics(mask_img.get_fdata(), ref_img.get_fdata())
 
 
 def single_session_qc(
@@ -62,6 +86,7 @@ def single_session_qc(
     start_tr: int = 2,
     regressor_set: Sequence[str] = ("36-parameter",),
     mni_brain_mask_2mm: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
+    sym_brain_mask: Path | None = None,
 ) -> QCOutputs:
     """Compute all QC metrics for a single functional run.
 
@@ -81,6 +106,9 @@ def single_session_qc(
         start_tr: Number of initial TRs that were discarded.
         regressor_set: Nuisance regressor strategy name.
         mni_brain_mask_2mm: Brain mask for normalization QC (default: MNI152 2 mm).
+        sym_brain_mask: Brain mask warped to the symmetric template. If given,
+            its normalization overlap is also reported. Does not affect
+            pass/fail.
 
     Returns:
         All QC outputs bundled in a :class:`QCOutputs` tuple.
@@ -121,17 +149,7 @@ def single_session_qc(
     coreg = registration_qc_metrics(bold_mask_arr, brain_mask_arr)
 
     # 6. Normalization overlap (template brain mask vs MNI brain mask)
-    #    Resample MNI mask to template grid if shapes differ.
-    tmpl_brain_img = nib.nifti1.load(template_brain_mask)
-    mni_mask_img = nib.nifti1.load(mni_brain_mask_2mm)
-    if mni_mask_img.shape[:3] != tmpl_brain_img.shape[:3]:
-        from nibabel.processing import resample_from_to
-
-        mni_mask_img = resample_from_to(mni_mask_img, tmpl_brain_img, order=0)
-    mni_mask_arr = mni_mask_img.get_fdata()
-    tmpl_brain_arr = tmpl_brain_img.get_fdata()
-    del tmpl_brain_img, mni_mask_img
-    norm = registration_qc_metrics(tmpl_brain_arr, mni_mask_arr)
+    norm = _norm_overlap(template_brain_mask, mni_brain_mask_2mm)
 
     qc_outputs = QCOutputs()
     for regressor in regressor_set:
@@ -165,5 +183,23 @@ def single_session_qc(
 
     # 10. RBC pass/fail
     qc_outputs.passed = passes_rbc_qc(fd, norm.cross_corr)
+
+    # 11. Symmetric-template normalization overlap (VMHC, report only)
+    if sym_brain_mask is not None:
+        sym_norm = _norm_overlap(sym_brain_mask, SYMMETRIC_TEMPLATES.brain_2mm)
+        qc_outputs.sym_qc_file = work_dir / "space-sym_qc.tsv"
+        pl.DataFrame(
+            {
+                "sub": [sub],
+                "ses": [ses],
+                "task": [task],
+                "run": [run],
+                "space": [str(TemplateSpace.MNI152NLIN6SYM)],
+                "normDice": [sym_norm.dice],
+                "normJaccard": [sym_norm.jaccard],
+                "normCrossCorr": [sym_norm.cross_corr],
+                "normCoverage": [sym_norm.coverage],
+            }
+        ).write_csv(qc_outputs.sym_qc_file, separator="\t")
 
     return qc_outputs
