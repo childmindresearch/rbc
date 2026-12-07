@@ -14,7 +14,7 @@ from rbc.workflows.functional import _warp_mask_to_template
 from rbc_resources import REGISTRATION_TEMPLATES
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     import niwrap
     from conftest import TestSubjectData
@@ -50,24 +50,39 @@ def _to_dict(obj: object) -> dict | str | None:
 
 
 @pytest.fixture(scope="session")
-def pipeline_data(
+def run_functional(
     test_subject: TestSubjectData,
     niwrap_runner: niwrap.Runner,  # noqa: ARG001 — ensures runner is configured
+) -> Callable[..., FunctionalOutputs]:
+    """Return a function running functional preprocessing on the test subject."""
+
+    def run(
+        anat: AnatomicalOutputs, anat_to_symtemplate: Path | None = None
+    ) -> FunctionalOutputs:
+        return functional_preprocess(
+            in_bold=test_subject.bold,
+            t1w_brain=anat.brain,
+            wm_bbr_mask=anat.wm_bbr_mask,
+            brain_mask=anat.brain_mask,
+            csf_mask=anat.csf_mask,
+            wm_mask=anat.wm_mask,
+            anat_to_template=anat.anat_to_template_xfm,
+            metadata=FunctionalMetadata.load(test_subject.bold),
+            anat_to_symtemplate=anat_to_symtemplate,
+        )
+
+    return run
+
+
+@pytest.fixture(scope="session")
+def pipeline_data(
+    test_subject: TestSubjectData,
+    run_functional: Callable[..., FunctionalOutputs],
     manifest: dict[str, object],
 ) -> PipelineData:
     """Run anatomical and functional preprocessing once for all e2e tests."""
     anat = anatomical_preprocess(test_subject.t1w)
-    func_metadata = FunctionalMetadata.load(test_subject.bold)
-    func = functional_preprocess(
-        in_bold=test_subject.bold,
-        t1w_brain=anat.brain,
-        wm_bbr_mask=anat.wm_bbr_mask,
-        brain_mask=anat.brain_mask,
-        csf_mask=anat.csf_mask,
-        wm_mask=anat.wm_mask,
-        anat_to_template=anat.anat_to_template_xfm,
-        metadata=func_metadata,
-    )
+    func = run_functional(anat)
     template_brain_mask = _warp_mask_to_template(
         anat.brain_mask, REGISTRATION_TEMPLATES.brain_2mm, anat.anat_to_template_xfm
     )

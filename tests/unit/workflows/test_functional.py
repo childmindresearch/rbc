@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 from rbc.workflows.functional import single_session_preprocess
 from rbc_resources import REGISTRATION_TEMPLATES, SYMMETRIC_TEMPLATES
@@ -50,20 +50,14 @@ def _patch_core() -> Generator[_Mocks, None, None]:
         "compute_regressors",
         "bandpass_regressor_file",
     )
-    patches = [patch(f"{_MODULE}.{name}") for name in unused]
-    for p in patches:
-        p.start()
-    try:
-        with (
-            patch(f"{_MODULE}.resample_bold_to_template") as resample,
-            patch(f"{_MODULE}._warp_mask_to_template") as warp_mask,
-            patch(f"{_MODULE}.apply_regression") as regression,
-            patch(f"{_MODULE}.apply_regression_bandpass") as bandpass,
-        ):
-            yield _Mocks(resample, warp_mask, regression, bandpass)
-    finally:
-        for p in patches:
-            p.stop()
+    with (
+        patch.multiple(_MODULE, **dict.fromkeys(unused, DEFAULT)),
+        patch(f"{_MODULE}.resample_bold_to_template") as resample,
+        patch(f"{_MODULE}._warp_mask_to_template") as warp_mask,
+        patch(f"{_MODULE}.apply_regression") as regression,
+        patch(f"{_MODULE}.apply_regression_bandpass") as bandpass,
+    ):
+        yield _Mocks(resample, warp_mask, regression, bandpass)
 
 
 def _run(anat_to_symtemplate: Path | None = None) -> FunctionalOutputs:

@@ -207,14 +207,13 @@ def export_functional(
 
     # Symmetric-template derivatives (VMHC only)
     sym = func.derive(space=TemplateSpace.MNI152NLIN6SYM)
-    if outputs.sym_cleaned_bold is not None:
-        for reg in regressors:
-            sym.save(
-                outputs.sym_cleaned_bold[reg],
-                suffix=Suffix.BOLD,
-                desc="preproc",
-                extra={"reg": bids_safe_label(reg)},
-            )
+    for reg, path in (outputs.sym_cleaned_bold or {}).items():
+        sym.save(
+            path,
+            suffix=Suffix.BOLD,
+            desc="preproc",
+            extra={"reg": bids_safe_label(reg)},
+        )
     if outputs.sym_brain_mask is not None:
         sym.save(outputs.sym_brain_mask, suffix=Suffix.MASK, desc="bold")
 
