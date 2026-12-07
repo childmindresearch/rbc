@@ -42,7 +42,7 @@ Run any command with `--help` for full options (e.g., `rbc functional --help`). 
 
 Stages must be run in order: `anatomical` -> `functional` -> `metrics` / `qc`. The `all` command handles this automatically.
 
-Voxel-mirrored homotopic connectivity (VMHC) is off by default. Pass `--vmhc` to `anatomical`, `functional` and `metrics`, or once to `all`. See the [data dictionary](docs/data_dictionary.md#vmhc-outputs).
+Voxel-mirrored homotopic connectivity (VMHC) is off by default. Pass `--vmhc` to `anatomical`, `functional`, `metrics` and `qc`, or once to `all`. See the [data dictionary](docs/data_dictionary.md#vmhc-outputs).
 
 Multiple input directories are supported when raw data and derivatives live in separate trees:
 
