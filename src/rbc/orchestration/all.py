@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    from rbc.bids.functional import FunctionalInputs
+
 _logger = logging.getLogger(__name__)
 
 
@@ -73,7 +75,8 @@ def run(
         func_template: Brain template for functional resampling (default: MNI152 2 mm).
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
-        vmhc: Also register T1w to the symmetric template (for VMHC).
+        vmhc: Also produce symmetric-template outputs (anatomical and
+            functional) for VMHC.
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -112,23 +115,28 @@ def run(
             vmhc=vmhc,
         )
 
+        anat_inputs: FunctionalInputs = {
+            "t1w_brain": anat_outputs.brain,
+            "wm_bbr_mask": anat_outputs.wm_bbr_mask,
+            "brain_mask": anat_outputs.brain_mask,
+            "csf_mask": anat_outputs.csf_mask,
+            "wm_mask": anat_outputs.wm_mask,
+            "anat_to_template": anat_outputs.anat_to_template_xfm,
+        }
+        if anat_outputs.anat_to_symtemplate_xfm is not None:
+            anat_inputs["anat_to_symtemplate"] = anat_outputs.anat_to_symtemplate_xfm
+
         # --- Functional + Metrics + QC (per BOLD run) ---
         func_results = process_func(
             session,
             pipe_ctx,
             regressors=regressors,
-            anat_inputs={
-                "t1w_brain": anat_outputs.brain,
-                "wm_bbr_mask": anat_outputs.wm_bbr_mask,
-                "brain_mask": anat_outputs.brain_mask,
-                "csf_mask": anat_outputs.csf_mask,
-                "wm_mask": anat_outputs.wm_mask,
-                "anat_to_template": anat_outputs.anat_to_template_xfm,
-            },
+            anat_inputs=anat_inputs,
             tr=tr,
             func_template=func_template,
             func_template_mask=func_template_mask,
             func_template_ref=func_template_ref,
+            vmhc=vmhc,
         )
 
         for func_outputs, mni, func_metadata in func_results:
