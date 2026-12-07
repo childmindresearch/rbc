@@ -36,11 +36,13 @@ Run any command with `--help` for full options (e.g., `rbc functional --help`). 
 | -------------------- | ------------------------------------------------------------------------------------------------ |
 | `rbc anatomical`     | Brain extraction (ANTs), tissue segmentation (FSL FAST), registration to MNI152                  |
 | `rbc functional`     | Motion correction, slice timing, BBR coregistration, single-step resampling, nuisance regression |
-| `rbc metrics`        | ALFF/fALFF, ReHo, smoothing, z-scoring, atlas-based timeseries and correlation matrices          |
+| `rbc metrics`        | ALFF/fALFF, ReHo, smoothing, z-scoring, atlas-based timeseries and correlation matrices, VMHC (`--vmhc`) |
 | `rbc qc`             | XCP-D format quality metrics, framewise displacement, DVARS, RBC pass/fail thresholds            |
 | `rbc all`            | Runs all four stages in sequence, passing results in memory between stages                       |
 
 Stages must be run in order: `anatomical` -> `functional` -> `metrics` / `qc`. The `all` command handles this automatically.
+
+Voxel-mirrored homotopic connectivity (VMHC) is off by default. Pass `--vmhc` to `anatomical`, `functional` and `metrics`, or once to `all`. See the [data dictionary](docs/data_dictionary.md#vmhc-outputs).
 
 Multiple input directories are supported when raw data and derivatives live in separate trees:
 
