@@ -103,12 +103,12 @@ class TestGenerateQcReport:
 
         html = out.read_text(encoding="utf-8")
         for needle in (
-            "Registration QC Summary",
-            "Registration: sessions on the longitudinal template",
-            "Coverage: BOLD across sessions",
+            "Summary",
+            "Registration to the longitudinal template",
+            "BOLD coverage across sessions",
             "Motion by session",
             "QC PASSED",
-            "Dice &ge; 0.85",
+            "at least 0.85",
             "0.900",
             "0.800",
             "0.880",

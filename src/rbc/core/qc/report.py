@@ -56,8 +56,6 @@ GRID_COLOR = "#444444"
 SPINE_COLOR = "#666666"
 
 # -- Panel colors --
-BOLD_MASK_COLOR = "#ffb74d"
-TEMPLATE_MASK_COLOR = "#4fc3f7"
 FD_COLOR = "#ef5350"
 DVARS_COLORS = ("#4fc3f7", "#fdd835", "#66bb6a", "#ce93d8", "#ffb74d")
 MOTION_COLORS = ("#4fc3f7", "#ffb74d", "#ce93d8")

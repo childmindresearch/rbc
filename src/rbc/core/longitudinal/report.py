@@ -2,9 +2,9 @@
 
 Renders a self-contained HTML quality-control report for one subject,
 summarizing all sessions' alignment to the within-subject longitudinal
-template: a per-run pass/fail summary, per-session registration overlays
-on the template, a cross-session BOLD coverage map, and per-session
-motion traces.
+template: a per-run pass/fail summary, per-run registration overlap
+(BOLD vs. anatomical brain mask, in three orientations), a cross-session
+BOLD coverage map, and per-session motion traces.
 
 Builds on the cross-sectional report primitives
 (``rbc.core.qc.report``) for the shared dark theme, lightbox rendering,
@@ -29,11 +29,12 @@ from rbc.core.qc.motion import framewise_displacement_jenkinson
 from rbc.core.qc.registration import DICE_THRESHOLD
 from rbc.core.qc.report import (
     BG_COLOR,
-    BOLD_MASK_COLOR,
+    LIGHTBOX_HEIGHT_IN,
     SUMMARY_CSS,
-    TEMPLATE_MASK_COLOR,
     TEXT_COLOR,
+    Overlay,
     figure_to_svg,
+    overlap_overlays,
     render_lightbox,
     resample_to_grid,
     section_header,
@@ -128,11 +129,6 @@ def render_motion_by_session(
     ax.axhline(FD_THRESHOLD_MM, color=TEXT_COLOR, ls="--", alpha=0.5)
     ax.set_xlabel("Volume", fontsize=8)
     ax.set_ylabel("FD (mm)", fontsize=8)
-    ax.set_title(
-        f"Framewise displacement by session (threshold: {FD_THRESHOLD_MM} mm)",
-        fontsize=10,
-        fontweight="bold",
-    )
     style_axes(ax)
     style_legend(ax)
 
@@ -161,7 +157,12 @@ def generate_qc_report(
     overall_passed = all(section.passed for section in sessions)
     banner_class = "passed" if overall_passed else "failed"
     banner_text = "QC PASSED" if overall_passed else "QC FAILED"
-    criteria = f"Dice &ge; {DICE_THRESHOLD}"
+
+    fd_by_session: dict[str, np.ndarray] = {}
+    for label, section in zip(labels, sessions, strict=True):
+        fd_by_session[label] = framewise_displacement_jenkinson(
+            np.loadtxt(section.rms_rel, ndmin=1)
+        )
 
     parts: list[str] = [
         "<!doctype html>",
@@ -173,134 +174,114 @@ def generate_qc_report(
         "</head>",
         "<body>",
         "<header>",
-        f"<h1>{subject} — longitudinal QC</h1>",
+        f"<h1>{subject} longitudinal QC</h1>",
         f'<div class="banner {banner_class}">{banner_text}</div>',
-        f'<p class="thresholds">Pass criteria: {criteria}</p>',
         "</header>",
         '<section id="summary">',
-        section_header("Registration QC Summary"),
+        section_header("Summary"),
+        f'<p class="muted">A run passes when the Dice overlap of its BOLD and '
+        f"anatomical brain masks in longitudinal template space is at least "
+        f"{DICE_THRESHOLD}.</p>",
         "<table>",
         "<thead>",
-        "<tr><th>Session</th><th>Task</th><th>Run</th><th>Dice</th>"
-        "<th>Jaccard</th><th>Coverage</th><th>Cross Corr</th><th>Status</th></tr>",
+        "<tr><th>Session</th><th>Task</th><th>Run</th>"
+        '<th class="num">Dice</th><th class="num">Jaccard</th>'
+        '<th class="num">Coverage</th><th class="num">Cross-corr.</th>'
+        '<th class="num">Median FD (mm)</th><th>Result</th></tr>',
         "</thead>",
         "<tbody>",
     ]
-    parts.extend(
-        f"<tr><td>ses-{esc(section.ses)}</td><td>{esc(section.task)}</td>"
-        f"<td>{'' if section.run is None else esc(str(section.run))}</td>"
-        f"<td>{section.metrics.dice:.3f}</td>"
-        f"<td>{section.metrics.jaccard:.3f}</td>"
-        f"<td>{section.metrics.coverage:.3f}</td>"
-        f"<td>{section.metrics.cross_corr:.3f}</td>"
-        f"<td>{'PASS' if section.passed else 'FAIL'}</td></tr>"
-        for section in sessions
-    )
+    for label, section in zip(labels, sessions, strict=True):
+        result = (
+            '<td class="pass">pass</td>'
+            if section.passed
+            else '<td class="fail">fail</td>'
+        )
+        parts.append(
+            f"<tr><td>ses-{esc(section.ses)}</td><td>{esc(section.task)}</td>"
+            f"<td>{'' if section.run is None else esc(str(section.run))}</td>"
+            f'<td class="num">{section.metrics.dice:.3f}</td>'
+            f'<td class="num">{section.metrics.jaccard:.3f}</td>'
+            f'<td class="num">{section.metrics.coverage:.3f}</td>'
+            f'<td class="num">{section.metrics.cross_corr:.3f}</td>'
+            f'<td class="num">{float(np.median(fd_by_session[label])):.3f}</td>'
+            f"{result}</tr>"
+        )
     parts += ["</tbody>", "</table>", "</section>"]
 
-    # -- Registration: each session's masks on the longitudinal template --
+    # -- Registration: BOLD vs. anatomical mask per run, on the template --
     parts += [
         '<section id="registration">',
-        section_header("Registration: sessions on the longitudinal template"),
+        section_header("Registration to the longitudinal template"),
+        '<p class="muted">Orange is in the BOLD mask only, blue in the '
+        "anatomical mask only, green in both; underlay: longitudinal template. "
+        "Good registration is mostly green with thin orange and blue edges.</p>",
     ]
     for label, section in zip(labels, sessions, strict=True):
         tmpl_img = nib.nifti1.load(section.template)
-        tmpl_bg = tmpl_img.get_fdata()
         anat_data = resample_to_grid(
             nib.nifti1.load(section.anat_mask), tmpl_img
         ).get_fdata()
         bold_data = resample_to_grid(
             nib.nifti1.load(section.bold_mask), tmpl_img
         ).get_fdata()
-        fig = plt.figure(figsize=(14, 5))
+        fig = plt.figure(figsize=(14, LIGHTBOX_HEIGHT_IN))
         fig.set_facecolor(BG_COLOR)
         render_lightbox(
             fig.add_subplot(1, 1, 1),
-            tmpl_bg,
-            overlays=[
-                (anat_data, TEMPLATE_MASK_COLOR, 0.5),
-                (bold_data, BOLD_MASK_COLOR, 0.9),
-            ],
-            title=f"{label} on longitudinal template",
+            tmpl_img.get_fdata(),
+            overlays=overlap_overlays(
+                bold_data,
+                anat_data,
+                moving_label="BOLD mask",
+                reference_label="Anatomical mask",
+            ),
         )
         svg = figure_to_svg(fig)
         parts += [
-            "<figure>",
-            f'<img alt="{esc(label)} registration overlay" src="{svg}">',
-            f"<figcaption>{esc(label)}: anatomical brain mask (blue) and "
-            "BOLD brain mask (orange) in longitudinal template space.</figcaption>",
+            f"<h3>{esc(label)}</h3>",
+            f'<figure><img alt="{esc(label)} registration overlap" src="{svg}">'
             "</figure>",
         ]
     parts.append("</section>")
 
-    # -- Coverage: all sessions' BOLD masks on one template --
+    # -- Coverage: every session's BOLD mask outline on one template --
     bg_img = nib.nifti1.load(sessions[0].template)
-    bg = bg_img.get_fdata()
-    overlays: list[tuple[np.ndarray, str, float]] = []
-    for i, section in enumerate(sessions):
-        color = SESSION_COLORS[i % len(SESSION_COLORS)]
-        bold_data = resample_to_grid(
-            nib.nifti1.load(section.bold_mask), bg_img
-        ).get_fdata()
-        overlays.append((bold_data, color, 0.9))
-    fig = plt.figure(figsize=(14, 5))
+    outlines = [
+        Overlay(
+            resample_to_grid(nib.nifti1.load(section.bold_mask), bg_img).get_fdata(),
+            SESSION_COLORS[i % len(SESSION_COLORS)],
+            outline=0.95,
+            label=label,
+            alpha=0.0,
+        )
+        for i, (label, section) in enumerate(zip(labels, sessions, strict=True))
+    ]
+    fig = plt.figure(figsize=(14, LIGHTBOX_HEIGHT_IN))
     fig.set_facecolor(BG_COLOR)
-    render_lightbox(
-        fig.add_subplot(1, 1, 1),
-        bg,
-        overlays=overlays,
-        title="BOLD coverage across sessions",
-    )
+    render_lightbox(fig.add_subplot(1, 1, 1), bg_img.get_fdata(), overlays=outlines)
     coverage_svg = figure_to_svg(fig)
-    chips = " ".join(
-        f'<span style="color:{SESSION_COLORS[i % len(SESSION_COLORS)]}">'
-        "&#9632;</span> " + esc(labels[i])
-        for i in range(len(sessions))
-    )
     parts += [
         '<section id="coverage">',
-        section_header("Coverage: BOLD across sessions"),
-        "<figure>",
-        f'<img alt="BOLD coverage across sessions" src="{coverage_svg}">',
-        f"<figcaption>Longitudinal-space BOLD brain masks, one color per "
-        f"session: {chips}.</figcaption>",
-        "</figure>",
+        section_header("BOLD coverage across sessions"),
+        f'<figure><img alt="BOLD coverage across sessions" src="{coverage_svg}">'
+        "<figcaption>Outline of each run's BOLD brain mask in longitudinal "
+        "space. Outlines that do not coincide show where coverage differs "
+        "between sessions.</figcaption></figure>",
         "</section>",
     ]
 
     # -- Motion: one FD trace per session --
-    fd_by_session: dict[str, np.ndarray] = {}
-    medians: list[tuple[str, float, float]] = []
-    for label, section in zip(labels, sessions, strict=True):
-        rms = np.loadtxt(section.rms_rel)
-        fd = framewise_displacement_jenkinson(rms)
-        fd_by_session[label] = fd
-        medians.append((label, float(np.median(fd)), float(np.median(rms))))
-    fig = plt.figure(figsize=(14, 5))
+    fig = plt.figure(figsize=(14, 3.5))
     fig.set_facecolor(BG_COLOR)
     render_motion_by_session(fig.add_subplot(1, 1, 1), fd_by_session=fd_by_session)
     motion_svg = figure_to_svg(fig)
     parts += [
         '<section id="motion">',
         section_header("Motion by session"),
-        "<table>",
-        "<thead>",
-        "<tr><th>Session</th><th>Median FD (mm)</th><th>Median rel. RMS (mm)</th></tr>",
-        "</thead>",
-        "<tbody>",
-    ]
-    for label, fd_med, rms_med in medians:
-        parts.append(
-            f"<tr><td>{esc(label)}</td><td>{fd_med:.3f}</td><td>{rms_med:.3f}</td></tr>"
-        )
-    parts += [
-        "</tbody>",
-        "</table>",
-        "<figure>",
-        f'<img alt="Framewise displacement by session" src="{motion_svg}">',
-        "<figcaption>Framewise displacement per session with the shared "
-        f"{FD_THRESHOLD_MM} mm reference line.</figcaption>",
-        "</figure>",
+        f'<figure><img alt="Framewise displacement by session" src="{motion_svg}">'
+        f"<figcaption>Framewise displacement per session; dashed line: "
+        f"{FD_THRESHOLD_MM} mm.</figcaption></figure>",
         "</section>",
     ]
 
