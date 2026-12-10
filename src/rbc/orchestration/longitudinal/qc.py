@@ -3,7 +3,9 @@
 Computes Dice/Jaccard overlap between the anatomical brain mask and BOLD
 brain mask in longitudinal template space (per run), then assembles one
 self-contained HTML QC report per subject summarizing every session's
-alignment (see ``rbc.core.longitudinal.report``).
+alignment (see ``rbc.core.longitudinal.report``). The report is built
+from the QC results exported to disk, so it always covers all of the
+subject's sessions, and its generation is best-effort.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from rbc.bids import (
 from rbc.bids.longitudinal.qc import (
     LongitudinalQCOutputs,
     export_longitudinal_qc,
+    find_longitudinal_qc,
+    read_longitudinal_qc_tsv,
     resolve_longitudinal_qc,
     write_longitudinal_qc_tsv,
 )
@@ -42,12 +46,19 @@ from rbc.orchestration import Filters, RunnerConfig, init_runner
 from rbc.orchestration.longitudinal._iter import iter_sessions_with_template
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from rbc.bids import Bids
+    from rbc.bids.longitudinal.qc import LongitudinalQCRecord
 
-__all__ = ["generate_subject_report", "process_qc", "run"]
+__all__ = [
+    "collect_report_sections",
+    "generate_subject_report",
+    "process_qc",
+    "run",
+    "write_subject_reports",
+]
 
 _logger = logging.getLogger(__name__)
 
@@ -199,6 +210,141 @@ def generate_subject_report(
     return saved
 
 
+def _build_report_section(
+    sub: str,
+    record: LongitudinalQCRecord,
+    sub_df: pl.DataFrame,
+    output_dir: Path,
+) -> ReportSection:
+    """Assemble one report section from an exported QC TSV and its inputs.
+
+    Raises:
+        FileNotFoundError: If a mask, template, or motion trace is missing.
+    """
+    pipe_ctx = RunContext(sub=sub, ses=record.ses, output_dir=output_dir)
+    func_q = pipe_ctx.bids(datatype=Datatype.FUNC, entities=record.entities)
+    anat_long_q = pipe_ctx.bids(datatype=Datatype.ANAT).derive(space="longitudinal")
+    masks = resolve_longitudinal_qc(
+        anat_long_q, func_q.derive(space="longitudinal"), sub_df, sub_df
+    )
+    task = record.entities.get("task", "")
+    template, rms_rel = _resolve_report_inputs(pipe_ctx, func_q, sub_df, sub_df, task)
+    qc = read_longitudinal_qc_tsv(record.qc_file)
+    return ReportSection(
+        ses=record.ses,
+        task=task,
+        run=record.entities.get("run"),
+        metrics=RegistrationQCMetrics(
+            dice=qc.dice,
+            jaccard=qc.jaccard,
+            cross_corr=qc.cross_corr,
+            coverage=qc.coverage,
+        ),
+        passed=qc.passed,
+        anat_mask=masks["anat_brain_mask"],
+        bold_mask=masks["bold_mask"],
+        template=template,
+        rms_rel=rms_rel,
+    )
+
+
+def collect_report_sections(
+    sub: str,
+    df: pl.DataFrame,
+    output_dir: Path,
+) -> list[ReportSection]:
+    """Build report sections for every exported QC result of *sub* on disk.
+
+    Covers all sessions and tasks with a longitudinal QC TSV in *df*, not
+    just those processed in the current call, so a filtered rerun does not
+    shrink the report. A run whose report inputs are missing is logged and
+    left out rather than failing the whole report.
+
+    Args:
+        sub: Subject ID (without ``sub-``).
+        df: bids2table index covering the QC outputs and their inputs
+            (longitudinal masks and templates, native motion traces).
+        output_dir: Output directory for derivatives.
+
+    Returns:
+        One section per resolvable QC result, ordered by session, task, run.
+    """
+    sub_df = df.filter(pl.col("sub") == sub)
+    sections: list[ReportSection] = []
+    for record in find_longitudinal_qc(sub_df, sub):
+        try:
+            sections.append(_build_report_section(sub, record, sub_df, output_dir))
+        except FileNotFoundError as err:
+            _logger.warning(
+                "Leaving %s out of the longitudinal QC report for sub-%s: %s",
+                record.qc_file.name,
+                sub,
+                err,
+            )
+    return sections
+
+
+def write_subject_reports(
+    subjects: Iterable[str],
+    input_dirs: Sequence[Path],
+    output_dir: Path,
+    *,
+    verbose: bool = False,
+) -> list[Path]:
+    """Best-effort: write one longitudinal QC report per subject from disk.
+
+    Re-indexes *input_dirs* plus *output_dir* once (so QC results written
+    in this call are visible), then renders each subject's report from all
+    of its exported QC results. Failures are logged as warnings and never
+    raised, so one subject's problem does not block the others' reports or
+    fail a run whose QC metrics were already exported.
+
+    Args:
+        subjects: Subject IDs (without ``sub-``) to report on.
+        input_dirs: BIDS dataset directories holding the report inputs.
+        output_dir: Output directory for derivatives (holds the QC TSVs).
+        verbose: Whether to show indexing progress.
+
+    Returns:
+        Paths of the reports that were saved.
+    """
+    subs = list(subjects)
+    if not subs:
+        return []
+    try:
+        df = load_table(
+            dataset_dirs=[*input_dirs, output_dir],
+            index_fpath=None,
+            max_workers=0,
+            verbose=verbose,
+        )
+    except Exception:  # best-effort: the QC TSVs are already exported
+        _logger.warning(
+            "Could not index derivatives; skipping longitudinal QC reports",
+            exc_info=True,
+        )
+        return []
+
+    saved: list[Path] = []
+    for sub in subs:
+        try:
+            sections = collect_report_sections(sub, df, output_dir)
+            if not sections:
+                _logger.warning(
+                    "No reportable longitudinal QC results for sub-%s; skipping report",
+                    sub,
+                )
+                continue
+            saved.append(generate_subject_report(sub, output_dir, sections=sections))
+        except Exception:  # best-effort: one subject must not block the others
+            _logger.warning(
+                "Failed to generate longitudinal QC report for sub-%s",
+                sub,
+                exc_info=True,
+            )
+    return saved
+
+
 def run(
     input_dirs: Sequence[Path],
     output_dir: Path,
@@ -210,7 +356,9 @@ def run(
 
     For each BOLD run, computes Dice/Jaccard overlap between the
     anatomical brain mask and BOLD brain mask in longitudinal space, then
-    assembles one HTML report per subject across all of its sessions.
+    assembles one HTML report per subject across all of its sessions
+    (see :func:`write_subject_reports`; session/task filters narrow what
+    is computed, not what the report covers).
 
     Args:
         input_dirs: BIDS dataset directories (must include longitudinal
@@ -228,8 +376,9 @@ def run(
         dataset_dirs=input_dirs, index_fpath=None, max_workers=0, verbose=verbose
     )
 
-    sections_by_sub: dict[str, list[ReportSection]] = {}
-    for pipe_ctx, session, tpl_df in iter_sessions_with_template(
+    # Ordered set of subjects with at least one QC'd run in this call.
+    subjects: dict[str, None] = {}
+    for pipe_ctx, session, _ in iter_sessions_with_template(
         input_dirs, output_dir, filters=filters, verbose=verbose
     ):
         anat_q = pipe_ctx.bids(datatype=Datatype.ANAT)
@@ -255,43 +404,19 @@ def run(
                 anat_long_q, func_long_q, anat_long_df, func_long_df
             )
 
-            task = ents.get("task", "")
-            run = ents.get("run", 0)
-            outputs = process_qc(
+            process_qc(
                 func_long_q,
                 anat_brain_mask=resolved["anat_brain_mask"],
                 bold_mask=resolved["bold_mask"],
                 sub=pipe_ctx.sub,
                 ses=pipe_ctx.ses or "",
-                task=task,
-                run=run,
+                task=ents.get("task", ""),
+                run=ents.get("run", 0),
             )
-
-            template, rms_rel = _resolve_report_inputs(
-                pipe_ctx, func_q, func_df, tpl_df, task
-            )
-            sections_by_sub.setdefault(pipe_ctx.sub, []).append(
-                ReportSection(
-                    ses=pipe_ctx.ses or "",
-                    task=task,
-                    run=ents.get("run"),
-                    metrics=RegistrationQCMetrics(
-                        dice=outputs.dice,
-                        jaccard=outputs.jaccard,
-                        cross_corr=outputs.cross_corr,
-                        coverage=outputs.coverage,
-                    ),
-                    passed=outputs.passed,
-                    anat_mask=resolved["anat_brain_mask"],
-                    bold_mask=resolved["bold_mask"],
-                    template=template,
-                    rms_rel=rms_rel,
-                )
-            )
+            subjects[pipe_ctx.sub] = None
 
         pipe_ctx.ensure_dataset_description()
 
-    for sub, sections in sections_by_sub.items():
-        generate_subject_report(sub, output_dir, sections=sections)
+    write_subject_reports(subjects, input_dirs, output_dir, verbose=verbose)
 
     _logger.info("RBC longitudinal QC workflow complete")

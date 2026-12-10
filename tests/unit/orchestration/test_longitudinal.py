@@ -11,10 +11,17 @@ from unittest.mock import Mock, patch
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
+import nibabel as nib
+import numpy as np
 import polars as pl
 import pytest
 
-from rbc.bids import Datatype
+from rbc.bids import Datatype, load_table
+from rbc.bids.longitudinal.qc import (
+    LongitudinalQCOutputs,
+    export_longitudinal_qc,
+    write_longitudinal_qc_tsv,
+)
 from rbc.context import RunContext
 from rbc.core.longitudinal.report import ReportSection
 from rbc.core.qc.registration import RegistrationQCMetrics
@@ -22,7 +29,9 @@ from rbc.orchestration import Filters
 from rbc.orchestration.longitudinal import process_anat, process_func
 from rbc.orchestration.longitudinal.qc import (
     _resolve_report_inputs,
+    collect_report_sections,
     generate_subject_report,
+    write_subject_reports,
 )
 from rbc.workflows.longitudinal.anatomical import AnatomicalLongOutputs
 
@@ -675,3 +684,232 @@ class TestGenerateSubjectReport:
         """A subject with no QC runs cannot produce a report."""
         with pytest.raises(ValueError, match="No QC sections"):
             generate_subject_report("01", tmp_path, sections=[])
+
+
+# ---------------------------------------------------------------------------
+# Per-subject report built from on-disk QC results
+# ---------------------------------------------------------------------------
+
+_SHAPE = (8, 8, 8)
+
+
+def _write_mask(path: Path) -> Path:
+    """Write a small cubic binary mask to *path*."""
+    data = np.zeros(_SHAPE, dtype=np.float32)
+    data[2:6, 2:6, 2:6] = 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nib.Nifti1Image(data, np.eye(4)).to_filename(str(path))
+    return path
+
+
+def _make_long_dataset(
+    root: Path,
+    sessions: tuple[str, ...] = ("test", "retest"),
+    *,
+    task: str = "rest",
+    missing_rms: tuple[str, ...] = (),
+) -> None:
+    """Lay out the minimal on-disk inputs longitudinal QC and its report need.
+
+    Per session: a native BOLD, native relative-RMS trace, and
+    longitudinal-space anat and BOLD masks. Per subject: the longitudinal
+    template plus its per-task grid.
+    """
+    tpl_ctx = RunContext(sub="01", ses="longitudinal", output_dir=root)
+    tpl_q = tpl_ctx.bids(datatype=Datatype.ANAT)
+    _write_mask(tpl_q.path(suffix="T1w"))
+    _write_mask(tpl_q.path(suffix="T1w", res=task))
+    for ses in sessions:
+        ctx = RunContext(sub="01", ses=ses, output_dir=root)
+        func_q = ctx.bids(datatype=Datatype.FUNC, entities={"task": task})
+        _write_mask(func_q.path(suffix="bold"))
+        _write_mask(
+            func_q.derive(space="longitudinal").path(suffix="mask", desc="brain")
+        )
+        anat_long_q = ctx.bids(datatype=Datatype.ANAT).derive(space="longitudinal")
+        _write_mask(anat_long_q.path(suffix="mask", desc="T1w"))
+        if ses not in missing_rms:
+            rms = func_q.path(
+                suffix="motion", desc="relsDisplacement", extension=".rms"
+            )
+            np.savetxt(rms, np.linspace(0.0, 0.2, 9))
+    tpl_ctx.ensure_dataset_description()
+
+
+def _export_qc(root: Path, ses: str, *, dice: float, task: str = "rest") -> None:
+    """Export a QC TSV for one session as a previous QC call would have."""
+    ctx = RunContext(sub="01", ses=ses, output_dir=root)
+    func_long = ctx.bids(datatype=Datatype.FUNC, entities={"task": task}).derive(
+        space="longitudinal"
+    )
+    qc_file = write_longitudinal_qc_tsv(
+        root.parent / f"qc_{ses}.tsv",
+        sub="01",
+        ses=ses,
+        task=task,
+        run=0,
+        dice=dice,
+        jaccard=0.5,
+        coverage=0.5,
+        cross_corr=0.5,
+        passed=False,
+    )
+    export_longitudinal_qc(
+        func_long,
+        LongitudinalQCOutputs(
+            dice=dice,
+            jaccard=0.5,
+            coverage=0.5,
+            cross_corr=0.5,
+            passed=False,
+            qc_file=qc_file,
+        ),
+    )
+
+
+def _report_path(root: Path) -> Path:
+    return (
+        root
+        / "sub-01"
+        / "ses-longitudinal"
+        / "func"
+        / "sub-01_ses-longitudinal_space-longitudinal_QC.html"
+    )
+
+
+class TestCollectReportSections:
+    """Report sections are rebuilt from the exported QC results on disk."""
+
+    def test_all_sessions_on_disk_are_collected(self, tmp_path: Path) -> None:
+        """Every session's QC TSV becomes a section, with metrics from disk."""
+        root = tmp_path / "deriv"
+        _make_long_dataset(root)
+        _export_qc(root, "test", dice=0.95)
+        _export_qc(root, "retest", dice=0.4)
+
+        sections = collect_report_sections("01", load_table(root), root)
+
+        assert [(s.ses, s.task, s.run) for s in sections] == [
+            ("retest", "rest", None),
+            ("test", "rest", None),
+        ]
+        assert sections[0].metrics.dice == pytest.approx(0.4)
+        assert not sections[0].passed
+        assert (
+            sections[0].template.name == "sub-01_ses-longitudinal_res-rest_T1w.nii.gz"
+        )
+        assert sections[0].rms_rel.suffix == ".rms"
+
+    def test_missing_input_skips_only_that_section(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A run with a missing motion trace is left out with a warning."""
+        root = tmp_path / "deriv"
+        _make_long_dataset(root, missing_rms=("retest",))
+        _export_qc(root, "test", dice=0.95)
+        _export_qc(root, "retest", dice=0.95)
+
+        with caplog.at_level(logging.WARNING):
+            sections = collect_report_sections("01", load_table(root), root)
+
+        assert [s.ses for s in sections] == ["test"]
+        assert any(
+            "ses-retest" in rec.getMessage() and rec.levelno == logging.WARNING
+            for rec in caplog.records
+        )
+
+
+class TestWriteSubjectReports:
+    """Best-effort per-subject report writing."""
+
+    def test_one_failing_subject_does_not_block_others(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A rendering error is logged with a traceback; others still save."""
+        saved = tmp_path / "sub-02.html"
+
+        def _generate(sub: str, *_args: object, **_kwargs: object) -> Path:
+            if sub == "01":
+                raise RuntimeError("boom")
+            return saved
+
+        with (
+            caplog.at_level(logging.WARNING),
+            patch("rbc.orchestration.longitudinal.qc.load_table"),
+            patch(
+                "rbc.orchestration.longitudinal.qc.collect_report_sections",
+                return_value=[_report_section()],
+            ),
+            patch(
+                "rbc.orchestration.longitudinal.qc.generate_subject_report",
+                side_effect=_generate,
+            ),
+        ):
+            result = write_subject_reports(["01", "02"], [tmp_path], tmp_path)
+
+        assert result == [saved]
+        failures = [r for r in caplog.records if "sub-01" in r.getMessage()]
+        assert failures
+        assert failures[0].levelno == logging.WARNING
+        assert failures[0].exc_info is not None
+
+    def test_no_sections_skips_report(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A subject without reportable QC results is skipped, not raised."""
+        with (
+            caplog.at_level(logging.WARNING),
+            patch("rbc.orchestration.longitudinal.qc.load_table"),
+            patch(
+                "rbc.orchestration.longitudinal.qc.collect_report_sections",
+                return_value=[],
+            ),
+            patch(
+                "rbc.orchestration.longitudinal.qc.generate_subject_report"
+            ) as mock_gen,
+        ):
+            assert write_subject_reports(["01"], [tmp_path], tmp_path) == []
+        mock_gen.assert_not_called()
+        assert any("sub-01" in msg for msg in caplog.messages)
+
+    def test_no_subjects_skips_indexing(self, tmp_path: Path) -> None:
+        """Nothing was QC'd, so nothing is indexed or written."""
+        with patch("rbc.orchestration.longitudinal.qc.load_table") as mock_load:
+            assert write_subject_reports([], [tmp_path], tmp_path) == []
+        mock_load.assert_not_called()
+
+
+class TestLongitudinalQcRunReport:
+    """End-to-end ``qc.run`` on a tiny synthetic derivatives dataset."""
+
+    def test_filtered_rerun_keeps_other_sessions(self, tmp_path: Path) -> None:
+        """A --session-label rerun still reports (and fails on) other sessions."""
+        from rbc.orchestration.longitudinal.qc import run
+
+        root = tmp_path / "deriv"
+        _make_long_dataset(root)
+        # ses-retest was QC'd earlier and failed; only ses-test is rerun now.
+        _export_qc(root, "retest", dice=0.4)
+
+        with patch("rbc.orchestration.longitudinal.qc.init_runner"):
+            run([root], root, filters=Filters(session_label=["test"]))
+
+        html = _report_path(root).read_text(encoding="utf-8")
+        assert "ses-retest" in html
+        assert "ses-test" in html
+        assert "QC FAILED" in html
+
+    def test_missing_report_input_still_writes_report(self, tmp_path: Path) -> None:
+        """A session with a missing motion trace drops out of the report only."""
+        from rbc.orchestration.longitudinal.qc import run
+
+        root = tmp_path / "deriv"
+        _make_long_dataset(root, missing_rms=("retest",))
+
+        with patch("rbc.orchestration.longitudinal.qc.init_runner"):
+            run([root], root, filters=Filters())
+
+        html = _report_path(root).read_text(encoding="utf-8")
+        assert "ses-test" in html
+        assert "ses-retest" not in html
+        assert "QC PASSED" in html
