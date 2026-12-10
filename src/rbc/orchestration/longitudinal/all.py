@@ -188,7 +188,8 @@ def run(
             sections_by_sub.setdefault(pipe_ctx.sub, []).append(
                 ReportSection(
                     ses=pipe_ctx.ses or "",
-                    run=run,
+                    task=task,
+                    run=ents.get("run"),
                     metrics=RegistrationQCMetrics(
                         dice=outputs.dice,
                         jaccard=outputs.jaccard,

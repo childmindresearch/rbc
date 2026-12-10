@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import re
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from pathlib import Path
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import nibabel as nib
@@ -14,14 +15,12 @@ import pytest
 
 from rbc.core.longitudinal.report import (
     ReportSection,
+    _section_labels,
     _to_grid,
     generate_qc_report,
     render_motion_by_session,
 )
 from rbc.core.qc.registration import RegistrationQCMetrics
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 _SHAPE3 = (16, 16, 16)
 _N_VOLS = 20
@@ -71,7 +70,8 @@ def _section(
     np.savetxt(rms_rel, rng.random(_N_VOLS - 1) * 0.1)
     return ReportSection(
         ses=ses,
-        run=0,
+        task="rest",
+        run=None,
         metrics=_metrics(dice),
         passed=True,
         anat_mask=anat,
@@ -169,14 +169,79 @@ class TestGenerateQcReport:
         self, sessions: list[ReportSection], tmp_path: Path
     ) -> None:
         """Two runs of the same session get distinct labels."""
+        sec1 = replace(sessions[0], run=1)
         sec2 = replace(sessions[0], run=2)
         out = generate_qc_report(
             sub="01",
-            sessions=[sessions[0], sec2],
+            sessions=[sec1, sec2],
             out_path=tmp_path / "qc.html",
         )
         html = out.read_text(encoding="utf-8")
-        assert "ses-test_run2" in html
+        assert "ses-test_run-1" in html
+        assert "ses-test_run-2" in html
+
+    def test_tasks_in_one_session_get_distinct_traces_and_rows(
+        self, sessions: list[ReportSection], tmp_path: Path
+    ) -> None:
+        """Several run-less tasks in one session keep one row and trace each."""
+        tasks = ("rest", "nback", "faces")
+        secs = [replace(sessions[0], task=task) for task in tasks]
+        with patch(
+            "rbc.core.longitudinal.report.render_motion_by_session",
+            wraps=render_motion_by_session,
+        ) as mock_motion:
+            out = generate_qc_report(
+                sub="01", sessions=secs, out_path=tmp_path / "qc.html"
+            )
+        fd_by_session = mock_motion.call_args.kwargs["fd_by_session"]
+        assert list(fd_by_session) == [f"ses-test_task-{t}" for t in tasks]
+
+        html = out.read_text(encoding="utf-8")
+        assert "<th>Task</th>" in html
+        for task in tasks:
+            assert f"<td>ses-test</td><td>{task}</td><td></td>" in html
+
+
+class TestSectionLabels:
+    """Unique, minimal display labels for report sections."""
+
+    @staticmethod
+    def _sec(ses: str, task: str = "rest", run: int | None = None) -> ReportSection:
+        fake = Path("fake")
+        return ReportSection(
+            ses=ses,
+            task=task,
+            run=run,
+            metrics=_metrics(),
+            passed=True,
+            anat_mask=fake,
+            bold_mask=fake,
+            template=fake,
+            rms_rel=fake,
+        )
+
+    def test_sessions_only_when_unambiguous(self) -> None:
+        """One task, one run per session: the session alone is enough."""
+        labels = _section_labels([self._sec("a"), self._sec("b")])
+        assert labels == ["ses-a", "ses-b"]
+
+    def test_task_added_when_tasks_differ(self) -> None:
+        """Multiple tasks put the task in every label."""
+        labels = _section_labels([self._sec("a", "rest"), self._sec("a", "nback")])
+        assert labels == ["ses-a_task-rest", "ses-a_task-nback"]
+
+    def test_run_added_when_session_task_repeats(self) -> None:
+        """Repeated (session, task) pairs add the run index."""
+        labels = _section_labels(
+            [self._sec("a", run=1), self._sec("a", run=2), self._sec("b", run=1)]
+        )
+        assert labels == ["ses-a_run-1", "ses-a_run-2", "ses-b_run-1"]
+
+    def test_remaining_duplicates_are_numbered(self) -> None:
+        """Sections indistinguishable by ses/task/run still get unique labels."""
+        labels = _section_labels([self._sec("a"), self._sec("a"), self._sec("a")])
+        assert labels == ["ses-a", "ses-a (2)", "ses-a (3)"]
+        assert len(set(labels)) == len(labels)
 
 
 class TestToGrid:

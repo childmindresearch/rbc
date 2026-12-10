@@ -501,7 +501,8 @@ def _report_section() -> ReportSection:
     fake = Path("fake_workdir")
     return ReportSection(
         ses="baseline",
-        run=0,
+        task="rest",
+        run=None,
         metrics=RegistrationQCMetrics(
             dice=0.9, jaccard=0.8, cross_corr=0.88, coverage=0.95
         ),
