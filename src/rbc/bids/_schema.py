@@ -2,7 +2,7 @@
 # Regenerate with: uv run scripts/generate_bids_tools.py
 """BIDS schema constants and utilities.
 
-Auto-generated from BIDS schema v1.11.1.
+Auto-generated from BIDS schema v1.11.2.
 Regenerate with: ``uv run scripts/generate_bids_tools.py``
 """
 
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-BIDS_VERSION = "1.11.1"
+BIDS_VERSION = "1.11.2"
 
 _LABEL_RE = re.compile(r"^[0-9a-zA-Z+]+$")
 _SANITIZE_RE = re.compile(r"[^0-9a-zA-Z+]")
@@ -25,6 +25,7 @@ _COMPOUND_EXTENSIONS: tuple[str, ...] = (
     ".dlabel.nii",
     ".label.gii",
     ".ome.zarr/",
+    ".func.gii",
     ".ome.btf",
     ".ome.tif",
     ".nii.gz",
@@ -343,7 +344,7 @@ class Suffix:
     """Events."""
 
     EXPADC: Literal["expADC"] = "expADC"
-    """Exponental ADC."""
+    """Exponential ADC."""
 
     FIELDMAP: Literal["fieldmap"] = "fieldmap"
     """Fieldmap."""
@@ -543,6 +544,9 @@ class Extension:
 
     FIF: Literal[".fif"] = ".fif"
     """Functional Imaging File Format."""
+
+    FUNC_GII: Literal[".func.gii"] = ".func.gii"
+    """GIFTI functional file."""
 
     JPG: Literal[".jpg"] = ".jpg"
     """Joint Photographic Experts Group Format."""

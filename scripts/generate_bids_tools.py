@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["bidsschematools>=1.2.1"]
+# dependencies = ["bidsschematools==2.0.1"]
 # requires-python = ">=3.12"
 # ///
 """Generate BIDS schema constants, utilities, and tests for the rbc package.
