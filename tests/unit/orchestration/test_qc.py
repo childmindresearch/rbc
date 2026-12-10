@@ -179,3 +179,44 @@ class TestQcReportWiring:
             assert html_saves[0].args[0] == Path("fake_workdir/quality_report.html")
             assert html_saves[0].kwargs["extension"] == ".html"
             assert "desc" not in html_saves[0].kwargs
+
+
+class TestWriteQcReport:
+    """The report is best-effort: failures are logged, not raised."""
+
+    def test_render_failure_is_logged_not_raised(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A rendering error returns None and does not save anything."""
+        from rbc.orchestration.qc import write_qc_report
+
+        func_mni = Mock()
+        with (
+            patch(
+                "rbc.orchestration.qc.generate_qc_report",
+                side_effect=IndexError("boom"),
+            ),
+            patch("rbc.orchestration.qc.generate_exec_folder", return_value=tmp_path),
+            caplog.at_level(logging.WARNING),
+        ):
+            result = write_qc_report(
+                func_mni,
+                _mock_qc_outputs(passed=True),
+                sub="01",
+                ses="baseline",
+                task="rest",
+                run=1,
+                regressors=["36-parameter"],
+                cleaned_bold={"36-parameter": tmp_path / "bold.nii.gz"},
+                template_brain_mask=tmp_path / "m.nii.gz",
+                bold_mask=tmp_path / "b.nii.gz",
+                brain_mask=tmp_path / "a.nii.gz",
+                bold_to_anat_matrix=tmp_path / "x.mat",
+                motion_params=tmp_path / "m.1D",
+                rms_rel=tmp_path / "r.rms",
+                mni_brain_mask=tmp_path / "mni.nii.gz",
+                func_template=tmp_path / "t.nii.gz",
+            )
+        assert result is None
+        func_mni.save.assert_not_called()
+        assert any("QC report failed" in msg for msg in caplog.messages)

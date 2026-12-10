@@ -19,10 +19,97 @@ from rbc.workflows.qc import single_session_qc
 from rbc_resources import REGISTRATION_TEMPLATES
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
+    from rbc.bids import Bids
+    from rbc.workflows.qc import QCOutputs
+
 _logger = logging.getLogger(__name__)
+
+
+def write_qc_report(
+    func_mni: Bids,
+    qc_outputs: QCOutputs,
+    *,
+    sub: str,
+    ses: str,
+    task: str,
+    run: int,
+    regressors: Sequence[str],
+    cleaned_bold: Mapping[str, Path],
+    template_brain_mask: Path,
+    bold_mask: Path,
+    brain_mask: Path,
+    bold_to_anat_matrix: Path,
+    motion_params: Path,
+    rms_rel: Path,
+    mni_brain_mask: Path,
+    func_template: Path,
+) -> Path | None:
+    """Render the HTML QC report for one run and save it next to the QC TSVs.
+
+    The report is a convenience view of metrics that are already exported,
+    so it is best-effort: any failure is logged and the pipeline continues
+    with the remaining runs.
+
+    Args:
+        func_mni: Template-space functional Bids context to save under.
+        qc_outputs: QC metrics and pass/fail status for this run.
+        sub: Subject label.
+        ses: Session label (empty string for single-session data).
+        task: Task label.
+        run: Run number (0 if absent).
+        regressors: Regressor names, in display order.
+        cleaned_bold: Template-space cleaned BOLD per regressor.
+        template_brain_mask: Brain mask in template space.
+        bold_mask: Native-space BOLD brain mask.
+        brain_mask: Anatomical (T1w-space) brain mask.
+        bold_to_anat_matrix: BOLD-to-T1w FSL matrix.
+        motion_params: Six-column motion ``.1D`` file.
+        rms_rel: MCFLIRT relative RMS ``.rms`` file.
+        mni_brain_mask: Template brain mask for the normalization panel.
+        func_template: Template brain for the normalization panel background.
+
+    Returns:
+        The exported report path, or ``None`` if rendering failed.
+    """
+    try:
+        report_html = generate_qc_report(
+            sub=sub,
+            ses=ses,
+            task=task,
+            run=run,
+            sections=[
+                ReportSection(
+                    regressor=reg,
+                    metrics=qc_outputs.metrics[reg],
+                    passed=qc_outputs.passed,
+                    cleaned_bold=cleaned_bold[reg],
+                )
+                for reg in regressors
+            ],
+            template_brain_mask=template_brain_mask,
+            bold_mask=bold_mask,
+            brain_mask=brain_mask,
+            bold_to_anat_matrix=bold_to_anat_matrix,
+            motion_params=motion_params,
+            rms_rel=rms_rel,
+            out_path=generate_exec_folder("qc") / "quality_report.html",
+            mni_brain_mask=mni_brain_mask,
+            func_template=func_template,
+        )
+    except Exception:  # the report must never abort QC
+        _logger.warning(
+            "QC report failed for sub-%s ses-%s task-%s run-%s; continuing",
+            sub,
+            ses,
+            task,
+            run,
+            exc_info=True,
+        )
+        return None
+    return func_mni.save(report_html, suffix="QC", extension=".html")
 
 
 def run(
@@ -32,6 +119,7 @@ def run(
     regressors: Sequence[str],
     start_tr: int,
     mni_brain_mask_2mm: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
+    func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     runner_config: RunnerConfig | None = None,
 ) -> None:
     """Run the QC pipeline for all matching subjects/sessions.
@@ -42,6 +130,8 @@ def run(
         regressors: Regressor names.
         start_tr: Number of initial TRs discarded during preprocessing.
         mni_brain_mask_2mm: Brain mask for normalization QC (default: MNI152 2 mm).
+        func_template: Template brain used as the report's normalization
+            background (default: MNI152 2 mm).
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -67,6 +157,8 @@ def run(
         pipe_ctx = RunContext(sub=sub, ses=ses, output_dir=output_dir)
 
         for deriv_run in discover_derivative_runs(group):
+            task = str(deriv_run.entities.get("task", ""))
+            run_idx = int(deriv_run.entities.get("run", 0))
             func = pipe_ctx.bids(datatype=Datatype.FUNC, entities=deriv_run.entities)
             func_mni = func.derive(space=TemplateSpace.MNI152NLIN6ASYM)
 
@@ -82,8 +174,8 @@ def run(
                 **resolved,
                 sub=sub,
                 ses=ses or "",
-                task=deriv_run.entities.get("task", ""),
-                run=deriv_run.entities.get("run", 0),
+                task=task,
+                run=run_idx,
                 start_tr=start_tr,
                 regressor_set=regressors,
                 mni_brain_mask_2mm=mni_brain_mask_2mm,
@@ -91,30 +183,24 @@ def run(
 
             export_qc(func_mni, qc_outputs, regressors=regressors)
 
-            report_html = generate_qc_report(
+            write_qc_report(
+                func_mni,
+                qc_outputs,
                 sub=sub,
                 ses=ses or "",
-                task=deriv_run.entities.get("task", ""),
-                run=deriv_run.entities.get("run", 0),
-                sections=[
-                    ReportSection(
-                        regressor=reg,
-                        metrics=qc_outputs.metrics[reg],
-                        passed=qc_outputs.passed,
-                        cleaned_bold=resolved["cleaned_bold"][reg],
-                    )
-                    for reg in regressors
-                ],
+                task=task,
+                run=run_idx,
+                regressors=regressors,
+                cleaned_bold=resolved["cleaned_bold"],
                 template_brain_mask=resolved["template_brain_mask"],
                 bold_mask=resolved["bold_mask"],
                 brain_mask=resolved["brain_mask"],
                 bold_to_anat_matrix=resolved["bold_to_anat_matrix"],
                 motion_params=resolved["motion_params"],
                 rms_rel=resolved["rms_rel"],
-                out_path=generate_exec_folder("qc") / "quality_report.html",
                 mni_brain_mask=mni_brain_mask_2mm,
+                func_template=func_template,
             )
-            func_mni.save(report_html, suffix="QC", extension=".html")
 
             status = "PASSED" if qc_outputs.passed else "FAILED"
             _logger.info(
@@ -122,8 +208,8 @@ def run(
                 status,
                 sub,
                 ses,
-                deriv_run.entities.get("task", ""),
-                deriv_run.entities.get("run", 0),
+                task,
+                run_idx,
             )
 
         pipe_ctx.ensure_dataset_description()
