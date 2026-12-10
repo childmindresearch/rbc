@@ -16,7 +16,6 @@ import pytest
 from rbc.core.longitudinal.report import (
     ReportSection,
     _section_labels,
-    _to_grid,
     generate_qc_report,
     render_motion_by_session,
 )
@@ -63,7 +62,7 @@ def _section(
     d = tmp_path / f"ses-{ses}"
     d.mkdir(parents=True, exist_ok=True)
     template = _write_nifti(d / "template.nii.gz", rng.random(_SHAPE3) * 100)
-    # BOLD mask on a different grid: exercises the _to_grid resample branch.
+    # BOLD mask on a different grid: exercises the resample_to_grid branch.
     bold = _write_nifti(d / "bold_mask.nii.gz", _sphere((12, 12, 12)), spacing=2.5)
     anat = _write_nifti(d / "anat_mask.nii.gz", _sphere(_SHAPE3))
     rms_rel = d / "rel.rms"
@@ -242,24 +241,6 @@ class TestSectionLabels:
         labels = _section_labels([self._sec("a"), self._sec("a"), self._sec("a")])
         assert labels == ["ses-a", "ses-a (2)", "ses-a (3)"]
         assert len(set(labels)) == len(labels)
-
-
-class TestToGrid:
-    """Shape-guarded resampling helper."""
-
-    def test_same_grid_returns_same_image(self, tmp_path: Path) -> None:
-        """A mask already on the reference grid is returned untouched."""
-        ref = nib.nifti1.load(_write_nifti(tmp_path / "ref.nii.gz", np.ones(_SHAPE3)))
-        assert _to_grid(ref, ref) is ref
-
-    def test_different_grid_is_resampled(self, tmp_path: Path) -> None:
-        """A mask on a different grid is resampled onto the reference grid."""
-        ref = nib.nifti1.load(_write_nifti(tmp_path / "ref.nii.gz", np.ones(_SHAPE3)))
-        img = nib.nifti1.load(
-            _write_nifti(tmp_path / "img.nii.gz", np.ones((12, 12, 12)), spacing=2.5)
-        )
-        out = _to_grid(img, ref)
-        assert out.shape[:3] == _SHAPE3
 
 
 class TestRenderMotionBySession:

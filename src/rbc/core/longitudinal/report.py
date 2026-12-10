@@ -24,7 +24,6 @@ import matplotlib
 import matplotlib.pyplot as plt
 import nibabel as nib
 import numpy as np
-from nibabel.processing import resample_from_to
 
 from rbc.core.qc.motion import framewise_displacement_jenkinson
 from rbc.core.qc.registration import DICE_THRESHOLD
@@ -36,6 +35,7 @@ from rbc.core.qc.report import (
     TEXT_COLOR,
     figure_to_svg,
     render_lightbox,
+    resample_to_grid,
     section_header,
     style_axes,
     style_legend,
@@ -80,17 +80,6 @@ class ReportSection:
     bold_mask: Path
     template: Path
     rms_rel: Path
-
-
-def _to_grid(img: nib.Nifti1Image, ref: nib.Nifti1Image) -> nib.Nifti1Image:
-    """Return *img* on the reference image's grid, resampled if needed.
-
-    ``render_lightbox`` draws overlays with the background's slice
-    indices, so every overlay must share the background's shape.
-    """
-    if img.shape[:3] != ref.shape[:3]:
-        return resample_from_to(img, ref, order=0)
-    return img
 
 
 def _section_labels(sections: Sequence[ReportSection]) -> list[str]:
@@ -217,8 +206,12 @@ def generate_qc_report(
     for label, section in zip(labels, sessions, strict=True):
         tmpl_img = nib.nifti1.load(section.template)
         tmpl_bg = tmpl_img.get_fdata()
-        anat_data = _to_grid(nib.nifti1.load(section.anat_mask), tmpl_img).get_fdata()
-        bold_data = _to_grid(nib.nifti1.load(section.bold_mask), tmpl_img).get_fdata()
+        anat_data = resample_to_grid(
+            nib.nifti1.load(section.anat_mask), tmpl_img
+        ).get_fdata()
+        bold_data = resample_to_grid(
+            nib.nifti1.load(section.bold_mask), tmpl_img
+        ).get_fdata()
         fig = plt.figure(figsize=(14, 5))
         fig.set_facecolor(BG_COLOR)
         render_lightbox(
@@ -246,7 +239,9 @@ def generate_qc_report(
     overlays: list[tuple[np.ndarray, str, float]] = []
     for i, section in enumerate(sessions):
         color = SESSION_COLORS[i % len(SESSION_COLORS)]
-        bold_data = _to_grid(nib.nifti1.load(section.bold_mask), bg_img).get_fdata()
+        bold_data = resample_to_grid(
+            nib.nifti1.load(section.bold_mask), bg_img
+        ).get_fdata()
         overlays.append((bold_data, color, 0.9))
     fig = plt.figure(figsize=(14, 5))
     fig.set_facecolor(BG_COLOR)
