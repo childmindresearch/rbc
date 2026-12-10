@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import shutil
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from rbc.bids._schema import (
@@ -32,6 +33,7 @@ from rbc.bids._schema import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     import polars as pl
@@ -89,6 +91,11 @@ class Bids:
     _datatype: str | None = None
     _entities: dict[str, str | int] = field(default_factory=dict)
     _extra: dict[str, str | int] | None = None
+
+    @property
+    def entities(self) -> Mapping[str, str | int]:
+        """Read-only view of the accumulated BIDS entities (e.g. task, run)."""
+        return MappingProxyType(self._entities)
 
     def derive(
         self,
