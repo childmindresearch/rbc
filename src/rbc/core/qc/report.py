@@ -12,8 +12,9 @@ self-contained HTML document that opens offline from ``file://``.
 
 The rendering helpers (:func:`render_lightbox`, :func:`overlap_overlays`,
 :func:`render_timeseries`, :func:`carpet_matrix`, :func:`figure_to_svg`,
-:func:`section_header`, :func:`resample_to_grid`) are intentionally public
-so that other report types (e.g. longitudinal QC) can reuse them.
+:func:`section_header`, :func:`resample_to_grid`, :func:`style_axes`,
+:func:`style_legend`) are intentionally public: the longitudinal QC
+report (``rbc.core.longitudinal.report``) reuses them.
 """
 
 from __future__ import annotations
@@ -55,8 +56,6 @@ GRID_COLOR = "#444444"
 SPINE_COLOR = "#666666"
 
 # -- Panel colors --
-BOLD_MASK_COLOR = "#ffb74d"
-TEMPLATE_MASK_COLOR = "#4fc3f7"
 FD_COLOR = "#ef5350"
 DVARS_COLORS = ("#4fc3f7", "#fdd835", "#66bb6a", "#ce93d8", "#ffb74d")
 MOTION_COLORS = ("#4fc3f7", "#ffb74d", "#ce93d8")
@@ -349,7 +348,7 @@ def _warp_mask(mask_path: Path, reference_path: Path, xfm_path: Path) -> np.ndar
     return warped.get_fdata()
 
 
-def _style_axes(ax: Axes) -> None:
+def style_axes(ax: Axes) -> None:
     """Apply the shared dark theme to a line-plot axis."""
     ax.set_facecolor(PLOT_BG_COLOR)
     ax.tick_params(colors=TEXT_COLOR, labelsize=7)
@@ -361,7 +360,7 @@ def _style_axes(ax: Axes) -> None:
     ax.grid(visible=True, alpha=0.2, color=GRID_COLOR)
 
 
-def _legend(ax: Axes) -> None:
+def style_legend(ax: Axes) -> None:
     """Apply the shared dark-theme legend to an axis."""
     ax.legend(
         fontsize=7,
@@ -533,7 +532,7 @@ def _mark_spikes(ax: Axes, spikes: np.ndarray) -> None:
 
 def _strip(ax: Axes, ylabel: str, spikes: np.ndarray) -> None:
     """Style one row of the timeseries figure."""
-    _style_axes(ax)
+    style_axes(ax)
     ax.set_ylabel(ylabel, fontsize=8, rotation=0, ha="right", va="center")
     _mark_spikes(ax, spikes)
     ax.tick_params(labelbottom=False)

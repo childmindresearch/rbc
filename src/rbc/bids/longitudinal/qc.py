@@ -7,16 +7,20 @@ brain mask and BOLD brain mask, both in longitudinal template space.
 from __future__ import annotations
 
 import csv
+from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
-from rbc.bids import Suffix
+import polars as pl
+
+from rbc.bids import Suffix, extract_entities
+from rbc.bids.session import _FUNC_ENTITY_KEYS
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from rbc.bids import Bids, EntityKwargs
 
-    import polars as pl
-
-    from rbc.bids import Bids
+_QC_SUFFIX = "quality"
+_QC_DESC = "registration"
+_QC_EXTENSION = ".tsv"
 
 
 class QCLongInputs(TypedDict):
@@ -83,9 +87,85 @@ def export_longitudinal_qc(
     """
     func_long.save(
         outputs.qc_file,
-        suffix="quality",
-        desc="registration",
-        extension=".tsv",
+        suffix=_QC_SUFFIX,
+        desc=_QC_DESC,
+        extension=_QC_EXTENSION,
+    )
+
+
+class LongitudinalQCRecord(NamedTuple):
+    """An exported longitudinal QC TSV found in a BIDS table.
+
+    Attributes:
+        ses: Session label of the QC'd run.
+        entities: Functional run entities (``task``, ``run``, ``acq``, ...).
+        qc_file: Path to the exported single-row QC TSV.
+    """
+
+    ses: str
+    entities: EntityKwargs
+    qc_file: Path
+
+
+def find_longitudinal_qc(df: pl.DataFrame, sub: str) -> list[LongitudinalQCRecord]:
+    """Find every exported longitudinal QC TSV for a subject, across sessions.
+
+    Counterpart of :func:`export_longitudinal_qc`: matches the
+    ``space-longitudinal_desc-registration_quality.tsv`` files it writes.
+
+    Args:
+        df: bids2table DataFrame to search.
+        sub: Subject label (without ``sub-``).
+
+    Returns:
+        One record per QC TSV, ordered by session, task, and run.
+    """
+    rows = df.filter(
+        pl.col("sub") == sub,
+        pl.col("ses").is_not_null(),
+        pl.col("ses") != "longitudinal",
+        pl.col("datatype") == "func",
+        pl.col("space") == "longitudinal",
+        pl.col("suffix") == _QC_SUFFIX,
+        pl.col("desc") == _QC_DESC,
+        pl.col("ext") == _QC_EXTENSION,
+    ).sort(["ses", "task", "run"], nulls_last=False, maintain_order=True)
+    return [
+        LongitudinalQCRecord(
+            ses=row["ses"],
+            entities=extract_entities(row, _FUNC_ENTITY_KEYS),
+            qc_file=Path(row["root"]) / row["path"],
+        )
+        for row in rows.iter_rows(named=True)
+    ]
+
+
+def read_longitudinal_qc_tsv(qc_file: Path) -> LongitudinalQCOutputs:
+    """Read a single-row longitudinal QC TSV written by the QC workflow.
+
+    Inverse of :func:`write_longitudinal_qc_tsv`.
+
+    Args:
+        qc_file: Path to the QC TSV.
+
+    Returns:
+        QC outputs with ``qc_file`` set to *qc_file*.
+
+    Raises:
+        ValueError: If the TSV does not hold exactly one data row.
+    """
+    with qc_file.open(newline="") as fh:
+        rows = list(csv.DictReader(fh, delimiter="\t"))
+    if len(rows) != 1:
+        raise ValueError(f"Expected one QC row in {qc_file}, found {len(rows)}")
+    row = rows[0]
+    return LongitudinalQCOutputs(
+        dice=float(row["dice"]),
+        jaccard=float(row["jaccard"]),
+        coverage=float(row["coverage"]),
+        cross_corr=float(row["cross_corr"]),
+        passed=row["passed"] == "True",
+        qc_file=qc_file,
     )
 
 

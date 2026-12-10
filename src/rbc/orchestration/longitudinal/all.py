@@ -25,7 +25,7 @@ from rbc.orchestration.longitudinal._iter import iter_sessions_with_template
 from rbc.orchestration.longitudinal.anatomical import process_anat
 from rbc.orchestration.longitudinal.functional import process_func
 from rbc.orchestration.longitudinal.metrics import _read_derivative_tr
-from rbc.orchestration.longitudinal.qc import process_qc
+from rbc.orchestration.longitudinal.qc import process_qc, write_subject_reports
 from rbc.orchestration.longitudinal.template import (
     process_subject,
     setup_freesurfer_auth,
@@ -105,6 +105,8 @@ def run(
     _logger.info("Template generation complete; proceeding to per-session stages")
 
     # --- Step 2: Per-session anat -> func -> metrics -> qc ---
+    # Ordered set of subjects with at least one QC'd run in this call.
+    qc_subjects: dict[str, None] = {}
     for pipe_ctx, session, tpl_df in iter_sessions_with_template(
         input_dirs, output_dir, filters=filters, verbose=verbose
     ):
@@ -173,7 +175,11 @@ def run(
                 task=ents.get("task", ""),
                 run=ents.get("run", 0),
             )
+            qc_subjects[pipe_ctx.sub] = None
 
         pipe_ctx.ensure_dataset_description()
+
+    # Per-subject QC reports, built from the exported QC results on disk.
+    write_subject_reports(qc_subjects, input_dirs, output_dir, verbose=verbose)
 
     _logger.info("RBC full longitudinal pipeline complete")
