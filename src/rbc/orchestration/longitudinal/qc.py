@@ -136,8 +136,10 @@ def _resolve_report_inputs(
     """Resolve the (template, rms_rel) paths the report needs for one run.
 
     The template is the per-task longitudinal T1w (BOLD grid) when present,
-    falling back to the plain longitudinal T1w. The relative-RMS motion
-    trace comes from the native cross-sectional functional derivatives.
+    falling back to the plain longitudinal T1w (no ``res`` entity, so the
+    other tasks' grids do not make the fallback ambiguous). The
+    relative-RMS motion trace comes from the native cross-sectional
+    functional derivatives.
 
     Args:
         pipe_ctx: RunContext bound to this subject/session.
@@ -153,8 +155,8 @@ def _resolve_report_inputs(
     tpl_q = anat_q.derive(ses="longitudinal")
     try:
         template = tpl_q.expect(tpl_df, suffix="T1w", res=bids_safe_label(task))
-    except (FileNotFoundError, ValueError):
-        template = tpl_q.expect(tpl_df, suffix="T1w")
+    except FileNotFoundError:
+        template = tpl_q.expect(tpl_df, suffix="T1w", without=["res"])
     rms_rel = func_q.expect(
         func_df, suffix=Suffix.MOTION, desc="relsDisplacement", extension=".rms"
     )

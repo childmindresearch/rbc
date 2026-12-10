@@ -552,7 +552,7 @@ class TestResolveReportInputs:
 
         def _side_effect(*_args: object, **kwargs: object) -> Path | None:
             merged = {**kwargs, **(kwargs.get("entities") or {})}  # type: ignore[dict-item]
-            if "res" in merged:
+            if isinstance(merged.get("res"), str):
                 return None
             if kwargs.get("suffix") == "motion":
                 return Path("fake_workdir/rel.rms")
@@ -564,6 +564,76 @@ class TestResolveReportInputs:
             )
         assert template == Path("fake_workdir/template.nii.gz")
         assert rms == Path("fake_workdir/rel.rms")
+
+    @staticmethod
+    def _tpl_table(*res_labels: str | None) -> pl.DataFrame:
+        """Longitudinal T1w rows, one per ``res`` label (None = plain T1w)."""
+        paths = [
+            "sub-01/ses-longitudinal/anat/sub-01_ses-longitudinal"
+            + (f"_res-{res}" if res else "")
+            + "_T1w.nii.gz"
+            for res in res_labels
+        ]
+        n = len(res_labels)
+        return pl.DataFrame(
+            {
+                "datatype": ["anat"] * n,
+                "suffix": ["T1w"] * n,
+                "ext": [".nii.gz"] * n,
+                "sub": ["01"] * n,
+                "ses": ["longitudinal"] * n,
+                "res": list(res_labels),
+                "root": ["/data"] * n,
+                "path": paths,
+            }
+        )
+
+    def _rms_table(self) -> pl.DataFrame:
+        """A single native relative-RMS motion trace for task-rest."""
+        return pl.DataFrame(
+            {
+                "datatype": ["func"],
+                "suffix": ["motion"],
+                "ext": [".rms"],
+                "sub": ["01"],
+                "ses": ["baseline"],
+                "task": ["rest"],
+                "desc": ["relsDisplacement"],
+                "root": ["/data"],
+                "path": ["sub-01/ses-baseline/func/rel.rms"],
+            }
+        )
+
+    def test_fallback_ignores_other_task_grids(self, tmp_path: Path) -> None:
+        """Without a grid for this task, the plain T1w wins over other grids."""
+        pipe_ctx = RunContext(sub="01", ses="baseline", output_dir=tmp_path)
+        func_q = pipe_ctx.bids(datatype=Datatype.FUNC, entities={"task": "rest"})
+        tpl_df = self._tpl_table(None, "nback", "faces")
+
+        template, _ = _resolve_report_inputs(
+            pipe_ctx, func_q, self._rms_table(), tpl_df, "rest"
+        )
+        assert template.name == "sub-01_ses-longitudinal_T1w.nii.gz"
+
+    def test_task_grid_selected_among_several(self, tmp_path: Path) -> None:
+        """The matching per-task grid is chosen over the plain T1w."""
+        pipe_ctx = RunContext(sub="01", ses="baseline", output_dir=tmp_path)
+        func_q = pipe_ctx.bids(datatype=Datatype.FUNC, entities={"task": "rest"})
+        tpl_df = self._tpl_table(None, "rest", "nback")
+
+        template, _ = _resolve_report_inputs(
+            pipe_ctx, func_q, self._rms_table(), tpl_df, "rest"
+        )
+        assert template.name == "sub-01_ses-longitudinal_res-rest_T1w.nii.gz"
+
+    def test_ambiguous_task_grid_raises(self, tmp_path: Path) -> None:
+        """Two grids for the same task are an error, not a silent fallback."""
+        pipe_ctx = RunContext(sub="01", ses="baseline", output_dir=tmp_path)
+        func_q = pipe_ctx.bids(datatype=Datatype.FUNC, entities={"task": "rest"})
+        tpl_df = self._tpl_table(None, "rest", "rest")
+
+        with pytest.raises(ValueError, match="Expected 0 or 1 match"):
+            _resolve_report_inputs(pipe_ctx, func_q, self._rms_table(), tpl_df, "rest")
 
 
 class TestGenerateSubjectReport:
