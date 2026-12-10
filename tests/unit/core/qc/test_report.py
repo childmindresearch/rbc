@@ -21,7 +21,10 @@ from rbc.core.qc.report import (
     generate_qc_report,
     metric_rows,
     render_carpet,
+    render_displacement_traces,
     render_lightbox,
+    render_motion_parameters,
+    resample_to_grid,
 )
 from rbc.core.qc.xcp import XCPQCMetrics, generate_xcp_qc
 
@@ -113,6 +116,8 @@ def _generate(
     sub: str = "01",
     passed: bool = True,
     n_sections: int = 2,
+    func_template: Path | None = None,
+    mni_brain_mask: Path | None = None,
 ) -> Path:
     """Render a report from the synthetic dataset and return the HTML path."""
     sections = [
@@ -146,8 +151,8 @@ def _generate(
         motion_params=qc_dataset["motion_params"],
         rms_rel=qc_dataset["rms_rel"],
         out_path=out,
-        mni_brain_mask=qc_dataset["template_brain_mask"],
-        func_template=qc_dataset["func_template"],
+        mni_brain_mask=mni_brain_mask or qc_dataset["template_brain_mask"],
+        func_template=func_template or qc_dataset["func_template"],
     )
     return out
 
@@ -208,6 +213,39 @@ class TestGenerateQcReport:
         # Two sections with one failing (section 2 is the inverse of section 1).
         html = _generate(qc_dataset, tmp_path, passed=True).read_text(encoding="utf-8")
         assert "QC FAILED" in html
+
+    def test_template_on_other_grid(
+        self, qc_dataset: dict[str, Path], tmp_path: Path
+    ) -> None:
+        """Background and MNI mask on another grid are resampled, not indexed.
+
+        The template-space BOLD mask is 16^3 at 2 mm; the background is 8^3
+        at 4 mm and the MNI mask matches the shape but not the voxel size,
+        so slice indices taken on one grid would be wrong (or out of range)
+        on the others.
+        """
+        rng = np.random.default_rng(1)
+        coarse = _write_nifti(
+            tmp_path / "coarse_template.nii.gz", rng.random((8, 8, 8)) * 100, 4.0
+        )
+        shifted_mask = _write_nifti(
+            tmp_path / "shifted_mask.nii.gz", _sphere(), spacing=3.0
+        )
+        out = _generate(
+            qc_dataset,
+            tmp_path,
+            func_template=coarse,
+            mni_brain_mask=shifted_mask,
+        )
+        assert "Normalization" in out.read_text(encoding="utf-8")
+
+    def test_single_volume_motion_files(
+        self, qc_dataset: dict[str, Path], tmp_path: Path
+    ) -> None:
+        """A one-row motion file (1-D after loadtxt) still renders."""
+        np.savetxt(qc_dataset["motion_params"], np.zeros((1, 6)))
+        np.savetxt(qc_dataset["rms_rel"], np.zeros(1))
+        assert _generate(qc_dataset, tmp_path, n_sections=1).exists()
 
     def test_labels_are_html_escaped(
         self, qc_dataset: dict[str, Path], tmp_path: Path
@@ -287,6 +325,49 @@ class TestSharedUtilities:
         assert warped[16, 26, 26] > 0.5
         # Misreading the .mat as a RAS world affine lands at (26, 36, 36).
         assert warped[26, 36, 36] == 0
+
+    def test_resample_to_grid_same_grid_is_noop(self) -> None:
+        """An image already on the reference grid is returned unchanged."""
+        img = nib.Nifti1Image(_sphere(), np.diag([2.0, 2.0, 2.0, 1.0]))
+        assert resample_to_grid(img, img) is img
+
+    def test_resample_to_grid_same_shape_other_affine(self) -> None:
+        """Same shape but different voxel size still triggers resampling."""
+        ref = nib.Nifti1Image(_sphere(), np.diag([2.0, 2.0, 2.0, 1.0]))
+        img = nib.Nifti1Image(_sphere(), np.diag([3.0, 3.0, 3.0, 1.0]))
+        out = resample_to_grid(img, ref)
+        assert out is not img
+        assert out.shape == ref.shape
+        np.testing.assert_allclose(out.affine, ref.affine)
+
+    def test_motion_rotations_plotted_as_given(self) -> None:
+        """Rotations are already degrees and must not be converted again."""
+        params = np.zeros((5, 6))
+        params[:, 0] = 0.5
+        fig = plt.figure()
+        ax = fig.add_subplot(1, 1, 1)
+        render_motion_parameters(ax, params)
+        roll = ax.get_lines()[0]
+        np.testing.assert_allclose(np.asarray(roll.get_ydata(), dtype=float), 0.5)
+        plt.close(fig)
+
+    def test_dvars_on_separate_axis(self) -> None:
+        """DVARS gets a twin y-axis so FD/RMS keep their mm scale."""
+        fig = plt.figure()
+        ax = fig.add_subplot(1, 1, 1)
+        fd = np.full(10, 0.1)
+        render_displacement_traces(
+            ax, fd=fd, rms=fd[1:], dvars_curves={"36-parameter": np.full(10, 50.0)}
+        )
+        assert len(fig.axes) == 2
+        # FD/RMS axis is not stretched to the DVARS range.
+        assert ax.get_ylim()[1] < 1.0
+        assert fig.axes[1].get_ylim()[1] > 40.0
+        # One combined legend lists all three traces.
+        legend = ax.get_legend()
+        assert legend is not None
+        assert len(legend.get_texts()) == 3
+        plt.close(fig)
 
     def test_render_carpet(self) -> None:
         """render_carpet handles a 4-D volume without error."""

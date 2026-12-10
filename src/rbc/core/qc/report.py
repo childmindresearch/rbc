@@ -159,6 +159,29 @@ def _build_mosaic(
     return _resample_mosaic(np.concatenate(panels, axis=1))
 
 
+def resample_to_grid(
+    img: nib.Nifti1Image, ref: nib.Nifti1Image, *, order: int = 0
+) -> nib.Nifti1Image:
+    """Return *img* on *ref*'s voxel grid, resampling only when needed.
+
+    :func:`render_lightbox` draws overlays with the background's slice
+    indices, so every overlay must share the background's grid. Images
+    with the same shape but a different affine (voxel size or origin)
+    are resampled too, otherwise they would be drawn misaligned.
+
+    Args:
+        img: Image to bring onto the reference grid.
+        ref: Image defining the target grid.
+        order: Spline interpolation order (0 for masks, 1 for intensities).
+
+    Returns:
+        *img* unchanged if it already shares *ref*'s grid, else a resampled copy.
+    """
+    if img.shape[:3] == ref.shape[:3] and np.allclose(img.affine, ref.affine):
+        return img
+    return resample_from_to(img, (ref.shape[:3], ref.affine), order=order)
+
+
 def _mask_contour(binary: np.ndarray) -> np.ndarray:
     """Return a 1-px edge mask from a 2-D binary array via gradients."""
     dx = np.diff(binary, axis=1, prepend=0)
@@ -208,9 +231,16 @@ def _id_label(label: str) -> str:
     return "".join(ch if ch.isalnum() else "-" for ch in label)
 
 
-def _legend(ax: Axes) -> None:
-    """Apply the shared dark-theme legend to an axis."""
+def _legend(ax: Axes, *extra_axes: Axes) -> None:
+    """Draw one shared dark-theme legend on *ax* for it and any twin axes."""
+    handles, labels = ax.get_legend_handles_labels()
+    for other in extra_axes:
+        more_handles, more_labels = other.get_legend_handles_labels()
+        handles += more_handles
+        labels += more_labels
     ax.legend(
+        handles,
+        labels,
         fontsize=7,
         loc="upper right",
         facecolor="#333333",
@@ -346,11 +376,12 @@ def render_motion_parameters(ax: Axes, motion_params: np.ndarray) -> None:
     Args:
         ax: Matplotlib axes to render into.
         motion_params: ``(T, 6)`` array with columns
-            ``[roll, pitch, yaw, dS, dL, dP]`` (degrees, mm).
+            ``[roll, pitch, yaw, dS, dL, dP]`` (degrees, mm), as written
+            by :func:`rbc.core.functional.motion` (already in degrees).
     """
-    motion_params = np.asarray(motion_params, dtype=np.float64)
+    motion_params = np.atleast_2d(np.asarray(motion_params, dtype=np.float64))
     for i, label in enumerate(("roll", "pitch", "yaw")):
-        ax.plot(np.degrees(motion_params[:, i]), label=label, linewidth=0.8)
+        ax.plot(motion_params[:, i], label=label, linewidth=0.8)
     for i, label in enumerate(("dS", "dL", "dP"), start=3):
         ax.plot(motion_params[:, i], label=label, linewidth=0.8)
 
@@ -370,6 +401,10 @@ def render_displacement_traces(
 ) -> None:
     """Plot framewise displacement, relative RMS, and DVARS over time.
 
+    FD and RMS (mm) share the left axis with the FD threshold; DVARS is in
+    BOLD intensity units, so it gets its own right-hand axis rather than
+    flattening the motion traces.
+
     Args:
         ax: Matplotlib axes to render into.
         fd: Framewise displacement per volume (length T).
@@ -388,27 +423,33 @@ def render_displacement_traces(
         linewidth=0.8,
         label="Rel. RMS (mm)",
     )
-    if dvars_curves:
-        for i, (label, curve) in enumerate(dvars_curves.items()):
-            color = DVARS_COLORS[i % len(DVARS_COLORS)]
-            ax.plot(
-                np.arange(len(curve)),
-                curve,
-                color=color,
-                linewidth=0.8,
-                label=f"DVARS: {label}",
-            )
-
     ax.axhline(FD_THRESHOLD_MM, color=TEXT_COLOR, ls="--", alpha=0.5)
     ax.set_xlabel("Volume", fontsize=8)
-    ax.set_ylabel("Motion", fontsize=8)
+    ax.set_ylabel("Displacement (mm)", fontsize=8)
     ax.set_title(
         f"FD / RMS / DVARS (threshold: {FD_THRESHOLD_MM} mm)",
         fontsize=10,
         fontweight="bold",
     )
     _style_axes(ax)
-    _legend(ax)
+
+    if dvars_curves:
+        ax_dvars = ax.twinx()
+        for i, (label, curve) in enumerate(dvars_curves.items()):
+            color = DVARS_COLORS[i % len(DVARS_COLORS)]
+            ax_dvars.plot(
+                np.arange(len(curve)),
+                curve,
+                color=color,
+                linewidth=0.8,
+                label=f"DVARS: {label}",
+            )
+        ax_dvars.set_ylabel("DVARS (a.u.)", fontsize=8)
+        _style_axes(ax_dvars)
+        ax_dvars.grid(visible=False)  # the left axis already draws the grid
+        _legend(ax, ax_dvars)
+    else:
+        _legend(ax)
 
 
 def render_carpet(fig: plt.Figure, data4d: np.ndarray, mask3d: np.ndarray) -> None:
@@ -475,7 +516,9 @@ def generate_qc_report(
         task: Task label.
         run: Run number.
         sections: One section per regressor, in display order.
-        template_brain_mask: Brain mask warped to template space.
+        template_brain_mask: Brain mask warped to template space. Its grid
+            (the template-space BOLD grid) is the reference for the
+            normalization panel, DVARS, and carpet plots.
         bold_mask: Native-space BOLD brain mask.
         brain_mask: Anatomical (T1w-space) brain mask.
         bold_to_anat_matrix: 4x4 BOLD-to-T1w affine matrix file.
@@ -486,7 +529,8 @@ def generate_qc_report(
             panel (default: :data:`REGISTRATION_TEMPLATES.brain_mask_2mm`).
         func_template: Standard-space template brain used as the
             normalization panel background (default:
-            :data:`REGISTRATION_TEMPLATES.brain_2mm`).
+            :data:`REGISTRATION_TEMPLATES.brain_2mm`), resampled onto the
+            *template_brain_mask* grid if needed.
 
     Returns:
         The report path (same as *out_path*).
@@ -498,18 +542,20 @@ def generate_qc_report(
         func_template = REGISTRATION_TEMPLATES.brain_2mm
 
     # -- Shared display arrays --
-    rms = np.loadtxt(rms_rel)
+    rms = np.loadtxt(rms_rel, ndmin=1)
     fd = framewise_displacement_jenkinson(rms)
-    mparams = np.loadtxt(motion_params)
+    mparams = np.loadtxt(motion_params, ndmin=2)
 
-    tmpl_ref = nib.nifti1.load(func_template)
-    tmpl_bg = tmpl_ref.get_fdata()
-    tmpl_mask_data = nib.nifti1.load(template_brain_mask).get_fdata().astype(int)
-
-    mni_mask_img = nib.nifti1.load(mni_brain_mask)
-    if mni_mask_img.shape[:3] != tmpl_ref.shape[:3]:
-        mni_mask_img = resample_from_to(mni_mask_img, tmpl_ref, order=0)
-    mni_mask_data = mni_mask_img.get_fdata()
+    # The template-space BOLD mask defines the grid of the cleaned BOLD, so
+    # it is the reference: the background and MNI mask are brought onto it.
+    tmpl_mask_img = nib.nifti1.load(template_brain_mask)
+    tmpl_mask_data = tmpl_mask_img.get_fdata().astype(int)
+    tmpl_bg = resample_to_grid(
+        nib.nifti1.load(func_template), tmpl_mask_img, order=1
+    ).get_fdata()
+    mni_mask_data = resample_to_grid(
+        nib.nifti1.load(mni_brain_mask), tmpl_mask_img
+    ).get_fdata()
 
     # -- Subject/session identifier --
     subject = f"sub-{esc(sub)}"
