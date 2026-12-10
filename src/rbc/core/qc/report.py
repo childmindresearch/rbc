@@ -1,19 +1,19 @@
 """HTML QC report generation.
 
 Renders a self-contained HTML quality-control report from preprocessing
-outputs: a pass/fail summary with numeric thresholds, BOLD-to-T1w
-coregistration and template-normalization overlays, motion traces
-(FD, DVARS, RMS over time), and carpet plots of the cleaned BOLD.
+outputs, in three parts: a pass/fail summary (the two RBC criteria plus
+the supporting metrics), registration overlap figures (BOLD to T1w and
+T1w to template, in axial, coronal, and sagittal slices), and one
+time-aligned figure of motion, DVARS, and carpet plots.
 
 All figures are rendered with the matplotlib Agg backend and
 base64-embedded as SVG data URIs, so the result is a single
 self-contained HTML document that opens offline from ``file://``.
 
-The rendering helpers (:func:`render_lightbox`,
-:func:`render_motion_parameters`, :func:`render_displacement_traces`,
-:func:`render_carpet`, :func:`figure_to_svg`, :func:`section_header`,
-:func:`metric_rows`) are intentionally public so that future report
-types (e.g. longitudinal QC) can reuse the same layout primitives.
+The rendering helpers (:func:`render_lightbox`, :func:`overlap_overlays`,
+:func:`render_timeseries`, :func:`carpet_matrix`, :func:`figure_to_svg`,
+:func:`section_header`, :func:`resample_to_grid`) are intentionally public
+so that other report types (e.g. longitudinal QC) can reuse them.
 """
 
 from __future__ import annotations
@@ -23,13 +23,14 @@ import html
 import io
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import matplotlib
 import matplotlib.pyplot as plt
 import nibabel as nib
 import numpy as np
 from matplotlib.colors import ListedColormap
+from matplotlib.patches import Patch
 from nibabel.processing import resample_from_to
 
 from rbc.core.fsl2itk import _fsl_to_ras
@@ -47,8 +48,6 @@ if TYPE_CHECKING:
 
     from rbc.core.qc.xcp import XCPQCMetrics
 
-    Overlay = tuple[np.ndarray, str, float]
-
 # -- Dark theme --
 BG_COLOR = "#1a1a2e"
 TEXT_COLOR = "#e0e0e0"
@@ -60,39 +59,87 @@ BOLD_MASK_COLOR = "#ffb74d"
 TEMPLATE_MASK_COLOR = "#4fc3f7"
 FD_COLOR = "#ef5350"
 DVARS_COLORS = ("#4fc3f7", "#fdd835", "#66bb6a", "#ce93d8", "#ffb74d")
+MOTION_COLORS = ("#4fc3f7", "#ffb74d", "#ce93d8")
+
+# -- Overlap panels (Okabe-Ito, color-vision-deficiency safe) --
+MOVING_ONLY_COLOR = "#e69f00"  # orange: only in the registered (moving) mask
+REFERENCE_ONLY_COLOR = "#56b4e9"  # sky blue: only in the reference mask
+OVERLAP_COLOR = "#009e73"  # bluish green: in both masks
+# Disagreement is what a reviewer looks for, so it is drawn more strongly
+# than the (usually much larger) agreeing region.
+MISMATCH_ALPHA = 0.9
+OVERLAP_ALPHA = 0.4
+FD_SPIKE_COLOR = "#ef5350"
+PLOT_BG_COLOR = "#0d0d1a"
 
 # -- Rendering limits --
 N_CARPET_VOXELS = 2000
 CARPET_VMAX = 2.0
 MOSAIC_WIDTH = 1600
-N_SLICES = 7
+N_SLICES = 12  # per orientation
 PANEL_ALPHA = 0.35
+LIGHTBOX_HEIGHT_IN = 5.5  # figure height for a three-orientation lightbox
+STRIP_HEIGHT_IN = 1.1  # one line-plot row of the timeseries figure
+CARPET_HEIGHT_IN = 2.0  # one carpet row of the timeseries figure
+ROW_GAP_PX = 6  # blank pixels between orientation rows
+
+# Display rows, top to bottom, and the array axis each one slices along
+# (RAS+ voxel order: 0 = x/sagittal, 1 = y/coronal, 2 = z/axial).
+ORIENTATIONS: tuple[tuple[str, int], ...] = (
+    ("Axial", 2),
+    ("Coronal", 1),
+    ("Sagittal", 0),
+)
 
 SUMMARY_CSS: str = """
 :root { color-scheme: dark; }
 body { margin: 0 auto; max-width: 1400px; padding: 24px; background: #1a1a2e;
-       color: #e0e0e0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
-h1 { font-size: 1.5rem; margin: 0 0 8px; }
+       color: #e0e0e0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+       line-height: 1.4; }
+h1 { font-size: 1.4rem; margin: 0 0 10px; font-weight: 600; }
 h2 { border-bottom: 1px solid #4fc3f7; padding-bottom: 4px; font-size: 1.1rem;
-     color: #4fc3f7; margin-top: 0; }
+     color: #4fc3f7; margin: 0 0 12px; }
+h3 { font-size: 0.95rem; margin: 18px 0 6px; color: #e0e0e0; }
 .banner { display: inline-block; padding: 6px 14px; border-radius: 6px;
           font-weight: 700; }
 .banner.passed { background: #1b3a1b; color: #66bb6a; border: 1px solid #66bb6a; }
 .banner.failed { background: #3a1b1b; color: #ef5350; border: 1px solid #ef5350; }
-.thresholds { color: #9e9e9e; font-size: 0.9rem; }
-.caption { color: #9e9e9e; font-size: 0.9rem; font-weight: 600; margin: 14px 0 6px; }
-section { margin-top: 28px; }
+.pass { color: #66bb6a; font-weight: 600; }
+.fail { color: #ef5350; font-weight: 600; }
+.muted { color: #9e9e9e; font-size: 0.85rem; }
+section { margin-top: 32px; }
+.cards { display: grid; gap: 16px; margin-top: 16px;
+         grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.cards h3 { margin-top: 0; }
 table { border-collapse: collapse; width: 100%; }
-th, td { padding: 6px 10px; border: 1px solid #444444; text-align: left;
+table.criteria { max-width: 720px; }
+th, td { padding: 5px 10px; border-bottom: 1px solid #333355; text-align: left;
          font-size: 0.9rem; }
-thead th { background: #333355; color: #4fc3f7; }
-tbody tr { background: #262640; }
-figure { margin: 0 0 16px; background: #0d0d1a; border: 1px solid #333333;
-         padding: 8px; }
-img { max-width: 100%; height: auto; display: block; }
-figcaption { color: #9e9e9e; font-size: 0.85rem; margin-top: 6px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+thead th { color: #9e9e9e; font-weight: 600; }
+figure { margin: 0 0 8px; }
+img { width: 100%; height: auto; display: block; }
+figcaption { color: #9e9e9e; font-size: 0.85rem; margin-top: 4px; }
 footer { margin-top: 32px; color: #666666; font-size: 0.8rem; }
 """
+
+
+class Overlay(NamedTuple):
+    """One mask drawn over a :func:`render_lightbox` background.
+
+    Attributes:
+        mask: 3-D mask on the background's grid (values > 0.5 are inside).
+        color: Fill color as ``#rrggbb``.
+        outline: Edge opacity; ``0`` draws no edge.
+        label: Legend entry; overlays without a label are left out of it.
+        alpha: Fill opacity.
+    """
+
+    mask: np.ndarray
+    color: str
+    outline: float = 0.0
+    label: str = ""
+    alpha: float = PANEL_ALPHA
 
 
 @dataclass(frozen=True)
@@ -124,15 +171,16 @@ def _robust_vmax(data: np.ndarray) -> float:
     return np.percentile(values, 98) if values.size else 1.0
 
 
-def _axial_slices(data: np.ndarray, n: int) -> list[int]:
-    """Return *n* evenly spaced axial slice indices, skipping empty edges."""
-    nz = data.shape[2]
-    sums = np.sum(np.abs(data), axis=(0, 1))
+def _slice_indices(data: np.ndarray, n: int, axis: int) -> list[int]:
+    """Return *n* evenly spaced slice indices along *axis*, skipping empty edges."""
+    size = data.shape[axis]
+    other_axes = tuple(i for i in range(3) if i != axis)
+    sums = np.sum(np.abs(data), axis=other_axes)
     nonzero = np.nonzero(sums > 0)[0]
     if not nonzero.size:
-        return list(np.linspace(0, nz - 1, n, dtype=int))
+        return np.linspace(0, size - 1, n, dtype=int).tolist()
     lo, hi = int(nonzero[0]), int(nonzero[-1])
-    margin = max(1, int((hi - lo) * 0.05))
+    margin = max(1, int((hi - lo) * 0.1))
     lo = min(lo + margin, hi)
     hi = max(hi - margin, lo)
     return np.linspace(lo, hi, n, dtype=int).tolist()
@@ -147,16 +195,102 @@ def _resample_mosaic(mosaic: np.ndarray, target_w: int = MOSAIC_WIDTH) -> np.nda
     return mosaic[np.ix_(row_idx, col_idx)]
 
 
+def _slice_2d(data: np.ndarray, axis: int, index: int) -> np.ndarray:
+    """Return one slice oriented for ``imshow(origin="lower")``.
+
+    Rows run inferior to superior (posterior to anterior for axial), so
+    the head is upright in every orientation.
+    """
+    return np.take(data, index, axis=axis).T
+
+
+def _mosaic_slices(data: np.ndarray, n: int) -> dict[int, list[int]]:
+    """Return slice indices per slicing axis for a background volume."""
+    return {axis: _slice_indices(data, n, axis) for _, axis in ORIENTATIONS}
+
+
 def _build_mosaic(
     data: np.ndarray,
-    n: int,
-    slices: Sequence[int] | None = None,
-) -> np.ndarray:
-    """Build an axial-slice mosaic resampled to standard dimensions."""
-    if slices is None:
-        slices = _axial_slices(data, n)
-    panels = [data[:, :, z].T for z in slices]
-    return _resample_mosaic(np.concatenate(panels, axis=1))
+    slices: Mapping[int, Sequence[int]],
+) -> tuple[np.ndarray, list[float]]:
+    """Build a three-orientation mosaic, one row of slices per orientation.
+
+    Each row is resampled to :data:`MOSAIC_WIDTH` so rows line up, then
+    rows are stacked with a small gap, axial on top.
+
+    Args:
+        data: 3-D volume.
+        slices: Slice indices per slicing axis (from :func:`_mosaic_slices`).
+
+    Returns:
+        The mosaic (for ``origin="lower"``) and the vertical center of
+        each row in :data:`ORIENTATIONS` order, for row labels.
+    """
+    rows = [
+        _resample_mosaic(
+            np.concatenate([_slice_2d(data, axis, i) for i in slices[axis]], axis=1)
+        )
+        for _, axis in ORIENTATIONS
+    ]
+    gap = np.zeros((ROW_GAP_PX, MOSAIC_WIDTH), dtype=rows[0].dtype)
+    # origin="lower" draws the first array row at the bottom, so stack the
+    # display order bottom-up.
+    stacked: list[np.ndarray] = []
+    centers: list[float] = []
+    offset = 0
+    for row in reversed(rows):
+        if stacked:
+            stacked.append(gap)
+            offset += ROW_GAP_PX
+        centers.append(offset + row.shape[0] / 2)
+        stacked.append(row)
+        offset += row.shape[0]
+    return np.concatenate(stacked, axis=0), centers[::-1]
+
+
+def overlap_overlays(
+    moving: np.ndarray,
+    reference: np.ndarray,
+    *,
+    moving_label: str,
+    reference_label: str,
+) -> list[Overlay]:
+    """Split two masks into "moving only", "reference only", and "overlap".
+
+    Drawing the three disjoint regions in distinct colors shows agreement
+    and disagreement directly, instead of blending two translucent fills.
+
+    Args:
+        moving: Registered mask (e.g. the subject mask in template space).
+        reference: Mask it was registered to (e.g. the template mask).
+        moving_label: Legend name for *moving*.
+        reference_label: Legend name for *reference*.
+
+    Returns:
+        Three overlays for :func:`render_lightbox`.
+    """
+    mov = np.asarray(moving) > 0.5
+    ref = np.asarray(reference) > 0.5
+    return [
+        Overlay(
+            (mov & ~ref).astype(np.float32),
+            MOVING_ONLY_COLOR,
+            label=f"{moving_label} only",
+            alpha=MISMATCH_ALPHA,
+        ),
+        Overlay(
+            (ref & ~mov).astype(np.float32),
+            REFERENCE_ONLY_COLOR,
+            label=f"{reference_label} only",
+            alpha=MISMATCH_ALPHA,
+        ),
+        Overlay(
+            (mov & ref).astype(np.float32),
+            OVERLAP_COLOR,
+            label="Both",
+            alpha=OVERLAP_ALPHA,
+        ),
+    ]
 
 
 def resample_to_grid(
@@ -217,6 +351,7 @@ def _warp_mask(mask_path: Path, reference_path: Path, xfm_path: Path) -> np.ndar
 
 def _style_axes(ax: Axes) -> None:
     """Apply the shared dark theme to a line-plot axis."""
+    ax.set_facecolor(PLOT_BG_COLOR)
     ax.tick_params(colors=TEXT_COLOR, labelsize=7)
     ax.xaxis.label.set_color(TEXT_COLOR)
     ax.yaxis.label.set_color(TEXT_COLOR)
@@ -226,21 +361,9 @@ def _style_axes(ax: Axes) -> None:
     ax.grid(visible=True, alpha=0.2, color=GRID_COLOR)
 
 
-def _id_label(label: str) -> str:
-    """Return an HTML-id-safe rendering of a regressor label."""
-    return "".join(ch if ch.isalnum() else "-" for ch in label)
-
-
-def _legend(ax: Axes, *extra_axes: Axes) -> None:
-    """Draw one shared dark-theme legend on *ax* for it and any twin axes."""
-    handles, labels = ax.get_legend_handles_labels()
-    for other in extra_axes:
-        more_handles, more_labels = other.get_legend_handles_labels()
-        handles += more_handles
-        labels += more_labels
+def _legend(ax: Axes) -> None:
+    """Apply the shared dark-theme legend to an axis."""
     ax.legend(
-        handles,
-        labels,
         fontsize=7,
         loc="upper right",
         facecolor="#333333",
@@ -259,7 +382,13 @@ def figure_to_svg(fig: plt.Figure) -> str:
         A ``data:image/svg+xml;base64,...`` URI suitable for inline HTML.
     """
     buf = io.BytesIO()
-    fig.savefig(buf, format="svg", facecolor=fig.get_facecolor())
+    fig.savefig(
+        buf,
+        format="svg",
+        facecolor=fig.get_facecolor(),
+        bbox_inches="tight",
+        pad_inches=0.1,
+    )
     plt.close(fig)
     encoded = base64.b64encode(buf.getvalue()).decode("ascii")
     return f"data:image/svg+xml;base64,{encoded}"
@@ -277,71 +406,46 @@ def section_header(title: str) -> str:
     return f"<h2>{html.escape(title)}</h2>"
 
 
-def metric_rows(metrics: XCPQCMetrics) -> list[str]:
-    """Return the formatted run-level summary-table cells.
-
-    Run-level metrics are identical across regressors, so they are shown
-    once; per-regressor cells (final mean DVARS) are rendered separately.
-
-    Args:
-        metrics: XCP-style QC metrics row.
-
-    Returns:
-        Cell values in column order: mean FD (mm), censored volumes,
-        then coregistration Dice, Jaccard, cross-correlation, and
-        coverage, then the same four for normalization.
-    """
-    return [
-        f"{metrics.meanFD:.4f}",
-        str(metrics.nVolCensored),
-        f"{metrics.coregDice:.3f}",
-        f"{metrics.coregJaccard:.3f}",
-        f"{metrics.coregCrossCorr:.3f}",
-        f"{metrics.coregCoverage:.3f}",
-        f"{metrics.normDice:.3f}",
-        f"{metrics.normJaccard:.3f}",
-        f"{metrics.normCrossCorr:.3f}",
-        f"{metrics.normCoverage:.3f}",
-    ]
-
-
 def render_lightbox(
     ax: Axes,
     data3d: np.ndarray,
     *,
     overlays: Sequence[Overlay] = (),
     title: str = "",
+    underlay_vmax: float | None = None,
 ) -> None:
-    """Draw a mosaic of axial slices with optional flat mask overlays.
+    """Draw axial, coronal, and sagittal slice rows with mask overlays.
 
     Args:
         ax: Matplotlib axes to render into.
-        data3d: 3-D background volume array.
-        overlays: Tuples of ``(mask_data, hex_color, outline_alpha)``;
-            the mask is drawn as a flat translucent overlay and, when
-            *outline_alpha* is greater than zero, its edges are stroked
-            at that opacity.
+        data3d: 3-D background (underlay) volume; it also picks the slices.
+        overlays: Masks drawn as flat translucent fills over the
+            background, in order; see :class:`Overlay`. Labelled overlays
+            get a legend entry below the mosaic.
         title: Panel title text.
+        underlay_vmax: Gray-scale ceiling for the underlay (default: its
+            98th percentile). A value above the data range dims it, e.g. to
+            keep a binary mask underlay from washing out the overlays.
     """
-    slices = _axial_slices(data3d, N_SLICES)
-    bg_mosaic = _build_mosaic(data3d, N_SLICES, slices=slices)
-    vmax = max(_robust_vmax(data3d), 1e-8)
+    slices = _mosaic_slices(data3d, N_SLICES)
+    bg_mosaic, row_centers = _build_mosaic(data3d, slices)
+    vmax = underlay_vmax if underlay_vmax is not None else _robust_vmax(data3d)
 
     ax.imshow(
         bg_mosaic,
         cmap="gray",
         vmin=0,
-        vmax=vmax,
+        vmax=max(vmax, 1e-8),
         origin="lower",
         aspect="equal",
         interpolation="bilinear",
     )
 
-    for mask_data, hex_color, outline in overlays:
-        mask_mosaic = _build_mosaic(mask_data, N_SLICES, slices=slices)
+    for overlay in overlays:
+        mask_mosaic, _ = _build_mosaic(overlay.mask, slices)
         binary = (mask_mosaic > 0.5).astype(np.float32)
-        r, g, b = _hex_to_rgb(hex_color)
-        cmap_solid = ListedColormap([(0, 0, 0, 0), (r, g, b, PANEL_ALPHA)])
+        r, g, b = _hex_to_rgb(overlay.color)
+        cmap_solid = ListedColormap([(0, 0, 0, 0), (r, g, b, overlay.alpha)])
         ax.imshow(
             binary,
             cmap=cmap_solid,
@@ -351,9 +455,9 @@ def render_lightbox(
             aspect="equal",
             interpolation="nearest",
         )
-        if outline > 0:
+        if overlay.outline > 0:
             edge = _mask_contour(binary)
-            cmap_edge = ListedColormap([(0, 0, 0, 0), (r, g, b, outline)])
+            cmap_edge = ListedColormap([(0, 0, 0, 0), (r, g, b, overlay.outline)])
             ax.imshow(
                 edge,
                 cmap=cmap_edge,
@@ -364,131 +468,292 @@ def render_lightbox(
                 interpolation="nearest",
             )
 
+    for (name, _), y in zip(ORIENTATIONS, row_centers, strict=True):
+        ax.text(
+            -8,
+            y,
+            name,
+            color=TEXT_COLOR,
+            fontsize=8,
+            rotation=90,
+            ha="right",
+            va="center",
+        )
+
+    legend_entries = [o for o in overlays if o.label]
+    if legend_entries:
+        ax.legend(
+            handles=[
+                Patch(facecolor=o.color, alpha=max(o.alpha, 0.8), label=o.label)
+                for o in legend_entries
+            ],
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.0),
+            ncol=len(legend_entries),
+            fontsize=8,
+            frameon=False,
+            labelcolor=TEXT_COLOR,
+        )
+
     ax.set_facecolor("black")
     ax.axis("off")
     if title:
         ax.set_title(title, fontsize=10, color=TEXT_COLOR, fontweight="bold", pad=4)
 
 
-def render_motion_parameters(ax: Axes, motion_params: np.ndarray) -> None:
-    """Plot the six MCFLIRT motion-parameter traces (vs. first volume).
+def carpet_matrix(data4d: np.ndarray, mask3d: np.ndarray) -> np.ndarray:
+    """Sample in-mask voxel timeseries for a carpet plot.
+
+    Takes a seeded random sample of in-mask voxels, orders them by tSNR
+    (highest on top), and z-scores each row.
 
     Args:
-        ax: Matplotlib axes to render into.
-        motion_params: ``(T, 6)`` array with columns
-            ``[roll, pitch, yaw, dS, dL, dP]`` (degrees, mm), as written
-            by :func:`rbc.core.functional.motion` (already in degrees).
-    """
-    motion_params = np.atleast_2d(np.asarray(motion_params, dtype=np.float64))
-    for i, label in enumerate(("roll", "pitch", "yaw")):
-        ax.plot(motion_params[:, i], label=label, linewidth=0.8)
-    for i, label in enumerate(("dS", "dL", "dP"), start=3):
-        ax.plot(motion_params[:, i], label=label, linewidth=0.8)
-
-    ax.set_xlabel("Volume", fontsize=8)
-    ax.set_ylabel("Rotation (deg) / translation (mm)", fontsize=8)
-    ax.set_title("Motion parameters", fontsize=10, fontweight="bold")
-    _style_axes(ax)
-    _legend(ax)
-
-
-def render_displacement_traces(
-    ax: Axes,
-    *,
-    fd: np.ndarray,
-    rms: np.ndarray,
-    dvars_curves: Mapping[str, np.ndarray] | None = None,
-) -> None:
-    """Plot framewise displacement, relative RMS, and DVARS over time.
-
-    FD and RMS (mm) share the left axis with the FD threshold; DVARS is in
-    BOLD intensity units, so it gets its own right-hand axis rather than
-    flattening the motion traces.
-
-    Args:
-        ax: Matplotlib axes to render into.
-        fd: Framewise displacement per volume (length T).
-        rms: MCFLIRT relative RMS per frame pair (length T-1).
-        dvars_curves: Optional mapping of regressor label to per-volume
-            DVARS (length T); one color-coded curve per entry.
-    """
-    fd = np.asarray(fd, dtype=np.float64).ravel()
-    rms = np.asarray(rms, dtype=np.float64).ravel()
-
-    ax.plot(np.arange(len(fd)), fd, color=FD_COLOR, linewidth=0.8, label="FD (mm)")
-    ax.plot(
-        np.arange(1, len(fd)),
-        rms,
-        color="#9e9e9e",
-        linewidth=0.8,
-        label="Rel. RMS (mm)",
-    )
-    ax.axhline(FD_THRESHOLD_MM, color=TEXT_COLOR, ls="--", alpha=0.5)
-    ax.set_xlabel("Volume", fontsize=8)
-    ax.set_ylabel("Displacement (mm)", fontsize=8)
-    ax.set_title(
-        f"FD / RMS / DVARS (threshold: {FD_THRESHOLD_MM} mm)",
-        fontsize=10,
-        fontweight="bold",
-    )
-    _style_axes(ax)
-
-    if dvars_curves:
-        ax_dvars = ax.twinx()
-        for i, (label, curve) in enumerate(dvars_curves.items()):
-            color = DVARS_COLORS[i % len(DVARS_COLORS)]
-            ax_dvars.plot(
-                np.arange(len(curve)),
-                curve,
-                color=color,
-                linewidth=0.8,
-                label=f"DVARS: {label}",
-            )
-        ax_dvars.set_ylabel("DVARS (a.u.)", fontsize=8)
-        _style_axes(ax_dvars)
-        ax_dvars.grid(visible=False)  # the left axis already draws the grid
-        _legend(ax, ax_dvars)
-    else:
-        _legend(ax)
-
-
-def render_carpet(fig: plt.Figure, data4d: np.ndarray, mask3d: np.ndarray) -> None:
-    """Plot a carpet of sampled in-mask BOLD timeseries.
-
-    Draws a seeded random sample of in-mask voxels, ordered by tSNR,
-    z-scored per voxel and displayed grayscale with a +/-2 range.
-
-    Args:
-        fig: Matplotlib figure to render into.
         data4d: 4-D array ``(X, Y, Z, T)``.
         mask3d: 3-D boolean-compatible brain mask.
+
+    Returns:
+        ``(N, T)`` array with ``N <= N_CARPET_VOXELS``.
     """
     t = data4d.shape[-1]
-    voxel_idx = np.flatnonzero(mask3d.reshape(-1))
+    voxel_idx = np.flatnonzero(np.asarray(mask3d).reshape(-1) > 0)
     n = min(N_CARPET_VOXELS, voxel_idx.size)
     rng = np.random.default_rng(42)
     ts = data4d.reshape(-1, t)[rng.permutation(voxel_idx)[:n]]
-
-    # Order rows by tSNR (high-SNR on top) for a banded, structured look.
     tsnr = ts.mean(axis=1) / (ts.std(axis=1) + 1e-6)
     ts = ts[np.argsort(tsnr)[::-1]]
-
     carpet = ts - ts.mean(axis=1, keepdims=True)
-    carpet = carpet / (carpet.std(axis=1, keepdims=True) + 1e-6)
+    return carpet / (carpet.std(axis=1, keepdims=True) + 1e-6)
 
-    ax_carpet = fig.add_subplot(1, 1, 1)
-    ax_carpet.imshow(
-        carpet,
-        aspect="auto",
-        cmap="gray",
-        interpolation="nearest",
-        vmin=-CARPET_VMAX,
-        vmax=CARPET_VMAX,
+
+def _mark_spikes(ax: Axes, spikes: np.ndarray) -> None:
+    """Shade the volumes whose FD exceeds the threshold."""
+    for v in spikes:
+        ax.axvspan(v - 0.5, v + 0.5, color=FD_SPIKE_COLOR, alpha=0.25, lw=0)
+
+
+def _strip(ax: Axes, ylabel: str, spikes: np.ndarray) -> None:
+    """Style one row of the timeseries figure."""
+    _style_axes(ax)
+    ax.set_ylabel(ylabel, fontsize=8, rotation=0, ha="right", va="center")
+    _mark_spikes(ax, spikes)
+    ax.tick_params(labelbottom=False)
+
+
+def _strip_legend(ax: Axes) -> None:
+    """Small legend outside the plot area, so it never hides data."""
+    ax.legend(
+        fontsize=7,
+        loc="upper left",
+        bbox_to_anchor=(1.0, 1.0),
+        frameon=False,
+        labelcolor=TEXT_COLOR,
     )
-    ax_carpet.set_yticks([])
-    ax_carpet.set_xticks(np.arange(0, t, max(1, t // 10)))
-    ax_carpet.set_xlabel("Volume", fontsize=8)
-    _style_axes(ax_carpet)
+
+
+def render_timeseries(
+    *,
+    fd: np.ndarray,
+    motion_params: np.ndarray,
+    dvars_curves: Mapping[str, np.ndarray],
+    carpets: Mapping[str, np.ndarray],
+) -> plt.Figure:
+    """Draw motion, DVARS, and carpets as rows sharing one volume axis.
+
+    Rows (top to bottom): framewise displacement with the pass threshold,
+    rotations, translations, DVARS per regressor, then one carpet per
+    regressor. Volumes with FD above the threshold are shaded in every
+    row, so a motion spike can be followed down to its effect on the
+    signal.
+
+    Args:
+        fd: Framewise displacement per volume (length T).
+        motion_params: ``(T, 6)`` array ``[roll, pitch, yaw, dS, dL, dP]``
+            in degrees and mm, as written by
+            :func:`rbc.core.functional.motion` (already in degrees).
+        dvars_curves: Per-regressor DVARS (length T each).
+        carpets: Per-regressor carpet matrices from :func:`carpet_matrix`.
+
+    Returns:
+        The figure (render it with :func:`figure_to_svg`).
+    """
+    fd = np.asarray(fd, dtype=np.float64).ravel()
+    mparams = np.atleast_2d(np.asarray(motion_params, dtype=np.float64))
+    n_vols = len(fd)
+    spikes = np.flatnonzero(fd > FD_THRESHOLD_MM)
+    x = np.arange(n_vols)
+
+    heights = [1.0, 1.0, 1.0, 1.0] + [CARPET_HEIGHT_IN / STRIP_HEIGHT_IN] * len(carpets)
+    fig = plt.figure(figsize=(14, STRIP_HEIGHT_IN * sum(heights)))
+    fig.set_facecolor(BG_COLOR)
+    grid = fig.add_gridspec(len(heights), 1, height_ratios=heights, hspace=0.12)
+    axes = [fig.add_subplot(grid[0])]
+    axes += [fig.add_subplot(grid[i], sharex=axes[0]) for i in range(1, len(heights))]
+
+    ax = axes[0]
+    ax.plot(x, fd, color=FD_COLOR, linewidth=0.9, label="FD")
+    ax.axhline(
+        FD_THRESHOLD_MM,
+        color=TEXT_COLOR,
+        ls="--",
+        lw=0.8,
+        alpha=0.6,
+        label=f"{FD_THRESHOLD_MM} mm",
+    )
+    _strip(ax, "FD (mm)", spikes)
+    _strip_legend(ax)
+
+    for ax, cols, names, ylabel in (
+        (axes[1], range(3), ("roll", "pitch", "yaw"), "Rotation (deg)"),
+        (axes[2], range(3, 6), ("dS", "dL", "dP"), "Translation (mm)"),
+    ):
+        for col, name, color in zip(cols, names, MOTION_COLORS, strict=True):
+            ax.plot(
+                np.arange(len(mparams)),
+                mparams[:, col],
+                color=color,
+                linewidth=0.8,
+                label=name,
+            )
+        _strip(ax, ylabel, spikes)
+        _strip_legend(ax)
+
+    ax = axes[3]
+    for i, (label, curve) in enumerate(dvars_curves.items()):
+        # DVARS is a backward difference: volume 0 is a 0.0 placeholder.
+        ax.plot(
+            np.arange(1, len(curve)),
+            curve[1:],
+            color=DVARS_COLORS[i % len(DVARS_COLORS)],
+            linewidth=0.8,
+            label=label,
+        )
+    _strip(ax, "DVARS", spikes)
+    if dvars_curves:
+        _strip_legend(ax)
+
+    for ax, (label, carpet) in zip(axes[4:], carpets.items(), strict=True):
+        ax.imshow(
+            carpet,
+            aspect="auto",
+            cmap="gray",
+            interpolation="nearest",
+            vmin=-CARPET_VMAX,
+            vmax=CARPET_VMAX,
+            extent=(-0.5, n_vols - 0.5, carpet.shape[0], 0),
+        )
+        _strip(ax, f"Carpet\n{label}", spikes)
+        ax.set_yticks([])
+        ax.grid(visible=False)
+
+    axes[-1].tick_params(labelbottom=True)
+    axes[-1].set_xlabel("Volume", fontsize=8)
+    axes[0].set_xlim(-0.5, n_vols - 0.5)
+    return fig
+
+
+def _fmt(value: float, digits: int = 3) -> str:
+    """Format a metric for a table cell."""
+    return f"{value:.{digits}f}"
+
+
+def _status_cell(passed: bool) -> str:  # noqa: FBT001
+    """Return a colored pass/fail table cell."""
+    return '<td class="pass">pass</td>' if passed else '<td class="fail">fail</td>'
+
+
+def _table(head: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
+    """Build a small HTML table; numeric-looking cells are right-aligned.
+
+    Cells are inserted as-is: callers escape any free text.
+    """
+
+    def cell(tag: str, value: str, i: int) -> str:
+        cls = ' class="num"' if i > 0 else ""
+        return f"<{tag}{cls}>{value}</{tag}>"
+
+    header = "".join(cell("th", h, i) for i, h in enumerate(head))
+    body = "".join(
+        "<tr>" + "".join(cell("td", v, i) for i, v in enumerate(row)) + "</tr>"
+        for row in rows
+    )
+    return f"<table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def summary_html(
+    sections: Sequence[ReportSection],
+    *,
+    median_fd: float,
+) -> str:
+    """Return the summary: the pass/fail criteria, then supporting metrics.
+
+    Args:
+        sections: One section per regressor (run-level metrics are taken
+            from the first; they are identical across regressors).
+        median_fd: Median framewise displacement of the run (mm).
+
+    Returns:
+        HTML for the summary section body.
+    """
+    m = sections[0].metrics
+    fd_ok = median_fd <= FD_THRESHOLD_MM
+    cc_ok = m.normCrossCorr >= NORM_CROSS_CORR_THRESHOLD
+    criteria = (
+        '<table class="criteria"><thead><tr><th>Criterion</th>'
+        '<th class="num">Value</th>'
+        '<th class="num">Required</th><th>Result</th></tr></thead><tbody>'
+        f'<tr><td>Median framewise displacement</td><td class="num">'
+        f"{_fmt(median_fd)} mm</td>"
+        f'<td class="num">&le; {FD_THRESHOLD_MM} mm</td>{_status_cell(fd_ok)}</tr>'
+        f'<tr><td>Normalization cross-correlation</td><td class="num">'
+        f"{_fmt(m.normCrossCorr)}</td>"
+        f'<td class="num">&ge; {NORM_CROSS_CORR_THRESHOLD}</td>'
+        f"{_status_cell(cc_ok)}</tr>"
+        "</tbody></table>"
+    )
+    registration = _table(
+        ["", "BOLD to T1w", "T1w to template"],
+        [
+            ["Dice", _fmt(m.coregDice), _fmt(m.normDice)],
+            ["Jaccard", _fmt(m.coregJaccard), _fmt(m.normJaccard)],
+            ["Cross-correlation", _fmt(m.coregCrossCorr), _fmt(m.normCrossCorr)],
+            ["Coverage", _fmt(m.coregCoverage), _fmt(m.normCoverage)],
+        ],
+    )
+    motion = _table(
+        ["", "Value"],
+        [
+            ["Mean FD (mm)", _fmt(m.meanFD)],
+            ["Median FD (mm)", _fmt(median_fd)],
+            ["Max relative RMS (mm)", _fmt(m.relMaxRMSMotion)],
+            ["Volumes censored", str(m.nVolCensored)],
+        ],
+    )
+    dvars_table = _table(
+        ["", "Mean DVARS"],
+        [
+            ["Before denoising", _fmt(m.meanDVInit)],
+            *[
+                [html.escape(s.regressor), _fmt(s.metrics.meanDVFinal)]
+                for s in sections
+            ],
+        ],
+    )
+    return (
+        criteria
+        + '<div class="cards">'
+        + f"<div><h3>Registration overlap</h3>{registration}</div>"
+        + f"<div><h3>Motion</h3>{motion}</div>"
+        + f"<div><h3>Denoising</h3>{dvars_table}</div>"
+        + "</div>"
+    )
+
+
+def _figure_html(svg: str, alt: str, caption: str) -> str:
+    """Return a ``<figure>`` with an embedded SVG and a caption."""
+    return (
+        f'<figure><img alt="{html.escape(alt)}" src="{svg}">'
+        f"<figcaption>{caption}</figcaption></figure>"
+    )
 
 
 def generate_qc_report(
@@ -516,21 +781,22 @@ def generate_qc_report(
         task: Task label.
         run: Run number.
         sections: One section per regressor, in display order.
-        template_brain_mask: Brain mask warped to template space. Its grid
-            (the template-space BOLD grid) is the reference for the
-            normalization panel, DVARS, and carpet plots.
+        template_brain_mask: The subject's T1w brain mask warped to template
+            space (exported as ``desc-bold_mask``). It is the moving mask of
+            the normalization panel, and its grid (the template-space BOLD
+            grid) is the reference grid for that panel, DVARS, and carpets.
         bold_mask: Native-space BOLD brain mask.
         brain_mask: Anatomical (T1w-space) brain mask.
         bold_to_anat_matrix: 4x4 BOLD-to-T1w affine matrix file.
         motion_params: Six-column MCFLIRT motion ``.1D`` file.
         rms_rel: MCFLIRT relative RMS ``.rms`` file.
         out_path: Destination HTML file (parent dirs created if needed).
-        mni_brain_mask: MNI standard brain mask for the normalization
-            panel (default: :data:`REGISTRATION_TEMPLATES.brain_mask_2mm`).
-        func_template: Standard-space template brain used as the
-            normalization panel background (default:
-            :data:`REGISTRATION_TEMPLATES.brain_2mm`), resampled onto the
-            *template_brain_mask* grid if needed.
+        mni_brain_mask: Template brain mask, the reference mask of the
+            normalization panel (default:
+            :data:`REGISTRATION_TEMPLATES.brain_mask_2mm`).
+        func_template: Template brain, the underlay of the normalization
+            panel (default: :data:`REGISTRATION_TEMPLATES.brain_2mm`),
+            resampled onto the *template_brain_mask* grid if needed.
 
     Returns:
         The report path (same as *out_path*).
@@ -541,180 +807,127 @@ def generate_qc_report(
     if func_template is None:
         func_template = REGISTRATION_TEMPLATES.brain_2mm
 
-    # -- Shared display arrays --
     rms = np.loadtxt(rms_rel, ndmin=1)
     fd = framewise_displacement_jenkinson(rms)
     mparams = np.loadtxt(motion_params, ndmin=2)
 
-    # The template-space BOLD mask defines the grid of the cleaned BOLD, so
-    # it is the reference: the background and MNI mask are brought onto it.
-    tmpl_mask_img = nib.nifti1.load(template_brain_mask)
-    tmpl_mask_data = tmpl_mask_img.get_fdata().astype(int)
+    # The subject mask in template space shares the cleaned BOLD's grid, so it
+    # is the reference grid: the template underlay and mask are brought onto it.
+    subject_mask_img = nib.nifti1.load(template_brain_mask)
+    subject_mask_data = subject_mask_img.get_fdata().astype(int)
     tmpl_bg = resample_to_grid(
-        nib.nifti1.load(func_template), tmpl_mask_img, order=1
+        nib.nifti1.load(func_template), subject_mask_img, order=1
     ).get_fdata()
     mni_mask_data = resample_to_grid(
-        nib.nifti1.load(mni_brain_mask), tmpl_mask_img
+        nib.nifti1.load(mni_brain_mask), subject_mask_img
     ).get_fdata()
 
-    # -- Subject/session identifier --
-    subject = f"sub-{esc(sub)}"
+    title = f"sub-{esc(sub)}"
     if ses:
-        subject += f"_ses-{esc(ses)}"
+        title += f"_ses-{esc(ses)}"
     if task:
-        subject += f"_task-{esc(task)}"
+        title += f"_task-{esc(task)}"
     if run:
-        subject += f"_run-{run}"
+        title += f"_run-{run}"
 
     overall_passed = all(section.passed for section in sections)
     banner_class = "passed" if overall_passed else "failed"
     banner_text = "QC PASSED" if overall_passed else "QC FAILED"
-    criteria = (
-        f"median FD &le; {FD_THRESHOLD_MM} mm AND "
-        f"normCrossCorr &ge; {NORM_CROSS_CORR_THRESHOLD}"
-    )
 
-    parts: list[str] = [
-        "<!doctype html>",
-        '<html lang="en">',
-        "<head>",
-        '<meta charset="utf-8">',
-        f"<title>{subject} QC report</title>",
-        f"<style>{SUMMARY_CSS}</style>",
-        "</head>",
-        "<body>",
-        "<header>",
-        f"<h1>{subject}</h1>",
-        f'<div class="banner {banner_class}">{banner_text}</div>',
-        f'<p class="thresholds">Pass criteria: {criteria}</p>',
-        "</header>",
-        '<section id="summary">',
-        section_header("QC Summary"),
-        '<p class="caption">Run-level</p>',
-        "<table>",
-        "<thead>",
-        '<tr><th colspan="2">Motion</th>'
-        '<th colspan="4">Coregistration</th>'
-        '<th colspan="4">Normalization</th></tr>',
-        "<tr><th>Mean FD (mm)</th><th>Vols censored</th>"
-        "<th>Dice</th><th>Jaccard</th><th>Cross Corr</th><th>Coverage</th>"
-        "<th>Dice</th><th>Jaccard</th><th>Cross Corr</th><th>Coverage</th></tr>",
-        "</thead>",
-        "<tbody>",
-    ]
-    run_cells = "".join(f"<td>{esc(v)}</td>" for v in metric_rows(sections[0].metrics))
-    parts += [
-        f"<tr>{run_cells}</tr>",
-        "</tbody>",
-        "</table>",
-        '<p class="caption">Per regressor</p>',
-        "<table>",
-        "<thead>",
-        "<tr><th>Regressor</th><th>Final mean DVARS</th></tr>",
-        "</thead>",
-        "<tbody>",
-    ]
-    for section in sections:
-        final_dvars = f"{section.metrics.meanDVFinal:.4f}"
-        parts.append(
-            f"<tr><td>{esc(section.regressor)}</td><td>{final_dvars}</td></tr>"
-        )
-    parts += ["</tbody>", "</table>", "</section>"]
-
-    # -- Coregistration: BOLD mask warped into T1w space --
+    # -- Registration: BOLD to T1w, then T1w to template --
     warped_bold_mask = _warp_mask(bold_mask, brain_mask, bold_to_anat_matrix)
     brain_mask_data = nib.nifti1.load(brain_mask).get_fdata().astype(int)
-    fig = plt.figure(figsize=(14, 5))
+    fig = plt.figure(figsize=(14, LIGHTBOX_HEIGHT_IN))
     fig.set_facecolor(BG_COLOR)
     render_lightbox(
         fig.add_subplot(1, 1, 1),
         brain_mask_data,
-        overlays=[(warped_bold_mask, BOLD_MASK_COLOR, 0.9)],
-        title="BOLD brain mask (warped to T1w) on anatomical brain mask",
+        overlays=overlap_overlays(
+            warped_bold_mask,
+            brain_mask_data,
+            moving_label="BOLD mask",
+            reference_label="T1w mask",
+        ),
+        underlay_vmax=3.0,  # dim the binary mask underlay
     )
     coreg_svg = figure_to_svg(fig)
-    parts += [
-        '<section id="coreg">',
-        section_header("Coregistration: BOLD to T1w"),
-        "<figure>",
-        f'<img alt="Coregistration overlay" src="{coreg_svg}">',
-        "<figcaption>BOLD brain mask warped into T1w space (orange) "
-        "on the anatomical brain mask.</figcaption>",
-        "</figure>",
-        "</section>",
-    ]
 
-    # -- Normalization: subject brain mask warped into template space --
-    fig = plt.figure(figsize=(14, 5))
+    fig = plt.figure(figsize=(14, LIGHTBOX_HEIGHT_IN))
     fig.set_facecolor(BG_COLOR)
     render_lightbox(
         fig.add_subplot(1, 1, 1),
         tmpl_bg,
-        overlays=[
-            (tmpl_mask_data, TEMPLATE_MASK_COLOR, 0.5),
-            (mni_mask_data, BOLD_MASK_COLOR, 0.9),
-        ],
-        title="Subject brain mask in template space",
+        overlays=overlap_overlays(
+            subject_mask_data,
+            mni_mask_data,
+            moving_label="Subject mask",
+            reference_label="Template mask",
+        ),
     )
     norm_svg = figure_to_svg(fig)
-    parts += [
-        '<section id="norm">',
-        section_header("Normalization: template registration"),
-        "<figure>",
-        f'<img alt="Normalization overlay" src="{norm_svg}">',
-        "<figcaption>Subject brain mask warped to template space (blue) and "
-        "the template brain mask (orange) on the template brain.</figcaption>",
-        "</figure>",
-        "</section>",
-    ]
 
-    # -- Per-regressor products: one 4-D read for DVARS and the carpet --
+    # -- Over time: one 4-D read per regressor for DVARS and the carpet --
     dvars_curves: dict[str, np.ndarray] = {}
-    carpets: list[tuple[ReportSection, str]] = []
+    carpets: dict[str, np.ndarray] = {}
     for section in sections:
         data = nib.nifti1.load(section.cleaned_bold).get_fdata()
-        dvars_curves[section.regressor] = dvars(data, tmpl_mask_data)
-        fig_carpet = plt.figure(figsize=(14, 7))
-        fig_carpet.set_facecolor(BG_COLOR)
-        render_carpet(fig_carpet, data, tmpl_mask_data)
-        carpets.append((section, figure_to_svg(fig_carpet)))
+        dvars_curves[section.regressor] = dvars(data, subject_mask_data)
+        carpets[section.regressor] = carpet_matrix(data, subject_mask_data)
         del data
-
-    # -- Motion: 6-parameter traces + FD / RMS / DVARS --
-    fig = plt.figure(figsize=(14, 7))
-    fig.set_facecolor(BG_COLOR)
-    render_motion_parameters(fig.add_subplot(1, 2, 1), mparams)
-    render_displacement_traces(
-        fig.add_subplot(1, 2, 2), fd=fd, rms=rms, dvars_curves=dvars_curves
+    timeseries_svg = figure_to_svg(
+        render_timeseries(
+            fd=fd, motion_params=mparams, dvars_curves=dvars_curves, carpets=carpets
+        )
     )
-    motion_svg = figure_to_svg(fig)
-    parts += [
-        '<section id="motion">',
-        section_header("Motion traces"),
-        "<figure>",
-        f'<img alt="Motion traces" src="{motion_svg}">',
-        "<figcaption>Motion parameters versus first volume, and framewise "
-        "displacement, relative RMS, and per-regressor DVARS over time.</figcaption>",
-        "</figure>",
+
+    parts = [
+        "<!doctype html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        f"<title>{title} QC report</title>",
+        f"<style>{SUMMARY_CSS}</style>",
+        "</head>",
+        "<body>",
+        "<header>",
+        f"<h1>{title}</h1>",
+        f'<div class="banner {banner_class}">{banner_text}</div>',
+        "</header>",
+        '<section id="summary">',
+        section_header("Summary"),
+        summary_html(sections, median_fd=float(np.median(fd))),
         "</section>",
-    ]
-
-    # -- One carpet section per regressor --
-    for section, carpet_svg in carpets:
-        label = section.regressor
-        parts += [
-            f'<section id="reg-{_id_label(label)}">',
-            section_header(f"reg-{label} — cleaned BOLD"),
-            "<figure>",
-            f'<img alt="{esc(label)} carpet plot" src="{carpet_svg}">',
-            f"<figcaption>Carpet plot of the cleaned BOLD for {esc(label)}: "
-            "a seeded sample of in-mask voxels (2,000) ordered by tSNR, "
-            "z-scored (&plusmn;2).</figcaption>",
-            "</figure>",
-            "</section>",
-        ]
-
-    parts += [
+        '<section id="registration">',
+        section_header("Registration"),
+        '<p class="muted">Each panel compares a registered (moving) brain '
+        "mask with its reference: orange is in the moving mask only, blue in "
+        "the reference only, green in both. Good registration is mostly green "
+        "with thin orange and blue edges.</p>",
+        "<h3>BOLD to T1w (coregistration)</h3>",
+        _figure_html(
+            coreg_svg,
+            "BOLD to T1w mask overlap",
+            "Moving: BOLD brain mask warped to T1w space. Reference: T1w brain mask.",
+        ),
+        "<h3>T1w to template (normalization)</h3>",
+        _figure_html(
+            norm_svg,
+            "T1w to template mask overlap",
+            "Underlay: template brain. Moving: subject T1w brain mask warped "
+            "to template space. Reference: template brain mask.",
+        ),
+        "</section>",
+        '<section id="timeseries">',
+        section_header("Motion and signal over time"),
+        _figure_html(
+            timeseries_svg,
+            "Motion, DVARS, and carpet plots",
+            f"All rows share the volume axis. Red bands mark volumes with "
+            f"FD above {FD_THRESHOLD_MM} mm. Carpets: a seeded sample of up to "
+            f"{N_CARPET_VOXELS:,} in-mask voxels of the cleaned BOLD, ordered "
+            "by tSNR and z-scored (&plusmn;2).",
+        ),
+        "</section>",
         "<footer>",
         f"<p>Generated by RBC. "
         f"Regressor(s): {esc(', '.join(s.regressor for s in sections))}.</p>",
