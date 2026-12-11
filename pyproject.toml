@@ -8,15 +8,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "bids2table==2.1.2",
-  "matplotlib>=3.9.0",
-  "nibabel>=5.3.3",
+  "matplotlib>=3.11.2",
+  "nibabel>=5.5.0",
   "niwrap>=0.9.3,<1.0",
-  "numpy>=2.5.1",
-  "polars>=1.42.1",
-  "scipy>=1.18.0",
+  "numpy>=2.5.5",
+  "polars>=2.2.0",
+  "scipy>=1.18.1",
   "styxcache>=0.2.0,<0.3",
   "styxpodman>=0.1.1",
-  "tqdm>=4.70.0"
+  "tqdm>=4.70.1"
 ]
 
 [project.scripts]

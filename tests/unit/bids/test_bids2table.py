@@ -96,7 +96,11 @@ class TestGetExtraEntity:
                     ],
                     [{"key": "foo", "value": "bar"}],
                 ],
-            }
+            },
+            schema={
+                "subject": pl.String,
+                "extra_entities": pl.Map(pl.String, pl.String),
+            },
         )
 
     def test_key_exists(self, test_table: pl.DataFrame) -> None:
