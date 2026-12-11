@@ -21,6 +21,7 @@ from rbc.core.common import deoblique_and_reorient
 from rbc_resources import (
     BRAIN_EXTRACTION_TEMPLATES,
     REGISTRATION_TEMPLATES,
+    SYMMETRIC_TEMPLATES,
     BrainExtractionTemplates,
 )
 
@@ -43,6 +44,8 @@ class AnatomicalOutputs(NamedTuple):
         wm_bbr_mask: WM boundary mask for BBR coregistration.
         anat_to_template_xfm: anat-to-template composite warp.
         template_to_anat_xfm: Template-to-anat composite warp.
+        anat_to_symtemplate_xfm: anat-to-symmetric-template warp (VMHC only).
+        symtemplate_to_anat_xfm: Symmetric-template-to-anat warp (VMHC only).
     """
 
     brain: Path
@@ -54,12 +57,16 @@ class AnatomicalOutputs(NamedTuple):
     wm_bbr_mask: Path
     anat_to_template_xfm: Path
     template_to_anat_xfm: Path
+    anat_to_symtemplate_xfm: Path | None = None
+    symtemplate_to_anat_xfm: Path | None = None
 
 
 def single_session_preprocess(
     in_t1w: Path,
+    *,
     brain_extraction_templates: BrainExtractionTemplates = BRAIN_EXTRACTION_TEMPLATES,
     registration_template: Path = REGISTRATION_TEMPLATES.brain_1mm,
+    vmhc: bool = False,
 ) -> AnatomicalOutputs:
     """Run the full anatomical preprocessing pipeline for one session.
 
@@ -76,11 +83,14 @@ def single_session_preprocess(
     4. WM boundary mask for BBR coregistration.
     5. ANTs registration to standard-space template (forward + inverse
        composite warps).
+    6. (Optional, ``vmhc``) ANTs registration to the standard-space symmetric
+       template (forward + inverse composite warps) for VMHC.
 
     Args:
         in_t1w: Raw T1w image to preprocess.
         brain_extraction_templates: Brain extraction template bundle.
         registration_template: Brain template for ANTs registration.
+        vmhc: Also register to the symmetric template (for VMHC).
 
     Returns:
         All output paths bundled in an :class:`AnatomicalOutputs` tuple.
@@ -102,6 +112,16 @@ def single_session_preprocess(
         registration_template=registration_template,
     )
 
+    anat_to_symtemplate_xfm = sym_template_to_anat_xfm = None
+    if vmhc:
+        _logger.info("Registration of T1w to symmetric template (ANTs)")
+        sym_transforms = ants_registration(
+            in_file=extracted_t1w.brain,
+            registration_template=SYMMETRIC_TEMPLATES.brain_1mm,
+        )
+        anat_to_symtemplate_xfm = sym_transforms.anat_to_template
+        sym_template_to_anat_xfm = sym_transforms.template_to_anat
+
     return AnatomicalOutputs(
         brain=extracted_t1w.brain,
         brain_mask=extracted_t1w.brain_mask,
@@ -112,4 +132,6 @@ def single_session_preprocess(
         wm_bbr_mask=wm_bbr,
         anat_to_template_xfm=transforms.anat_to_template,
         template_to_anat_xfm=transforms.template_to_anat,
+        anat_to_symtemplate_xfm=anat_to_symtemplate_xfm,
+        symtemplate_to_anat_xfm=sym_template_to_anat_xfm,
     )
