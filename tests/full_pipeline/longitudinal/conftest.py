@@ -197,6 +197,8 @@ def longitudinal_pipeline_data(
             *common,
             "--task",
             _TASK,
+            "--smooth",
+            "6",
         ]
     )
 
@@ -266,6 +268,8 @@ def longitudinal_all_data(
             *common,
             "--task",
             _TASK,
+            "--smooth",
+            "6",
         ]
     )
 
