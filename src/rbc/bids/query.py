@@ -87,16 +87,7 @@ def get_extra_entity(key: str) -> pl.Expr:
         >>> df.filter(get_extra_entity("foo") == "bar")
 
     """
-    return (
-        pl.col("extra_entities")
-        .list.eval(
-            pl.element()
-            .filter(pl.element().struct.field("key") == key)
-            .struct.field("value")
-            .first()
-        )
-        .list.first()
-    )
+    return pl.col("extra_entities").map.get(key)
 
 
 def _filter(

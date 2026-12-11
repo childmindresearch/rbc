@@ -107,7 +107,9 @@ def _anat_row(
 
 
 def _df(*rows: dict[str, object]) -> pl.DataFrame:
-    return pl.DataFrame(list(rows))
+    return pl.DataFrame(
+        list(rows), schema_overrides={"extra_entities": pl.Map(pl.String, pl.String)}
+    )
 
 
 class TestResolveLongitudinalAnat:
