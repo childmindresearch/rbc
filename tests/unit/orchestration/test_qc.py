@@ -220,3 +220,67 @@ class TestWriteQcReport:
         assert result is None
         func_mni.save.assert_not_called()
         assert any("QC report failed" in msg for msg in caplog.messages)
+
+
+_RESOLVED_KEYS = (
+    "cleaned_bold",
+    "template_brain_mask",
+    "bold_mask",
+    "brain_mask",
+    "bold_to_anat_matrix",
+    "motion_params",
+    "rms_rel",
+)
+
+
+def _run_vmhc(output_dir: Path) -> None:
+    from rbc.orchestration.qc import run
+
+    run(
+        output_dir=output_dir,
+        filters=Filters(participant_label=["01"], session_label=["baseline"]),
+        regressors=["36-parameter"],
+        start_tr=2,
+        vmhc=True,
+    )
+
+
+def test_vmhc_passed_to_resolve(sample_dataframe: pl.DataFrame, tmp_path: Path) -> None:
+    """The vmhc flag reaches input resolution."""
+    with (
+        _patch_qc_run(sample_dataframe),
+        patch(
+            "rbc.orchestration.qc.resolve_qc",
+            return_value=dict.fromkeys(_RESOLVED_KEYS, Path("fake")),
+        ) as resolve,
+        patch("rbc.orchestration.qc.export_qc"),
+        patch("rbc.orchestration.qc.write_qc_report"),
+    ):
+        _run_vmhc(tmp_path)
+
+    assert resolve.call_args.kwargs["vmhc"] is True
+
+
+def test_missing_input_fails_before_any_qc(
+    sample_dataframe: pl.DataFrame, tmp_path: Path
+) -> None:
+    """A later run's missing input raises before QC is computed for any run."""
+    two_runs = pl.concat(
+        [
+            sample_dataframe.with_columns(run=pl.lit(i), path=pl.lit(f"run-{i}"))
+            for i in (1, 2)
+        ],
+        how="vertical_relaxed",
+    )
+    with (
+        _patch_qc_run(two_runs),
+        patch("rbc.orchestration.qc.single_session_qc") as mock_qc,
+        patch(
+            "rbc.orchestration.qc.resolve_qc",
+            side_effect=[{}, FileNotFoundError("missing")],
+        ),
+        pytest.raises(FileNotFoundError),
+    ):
+        _run_vmhc(tmp_path)
+
+    mock_qc.assert_not_called()

@@ -26,6 +26,7 @@ class QCArgs(BaseArgs):
     task: str | None
     start_tr: int
     regressor: Sequence[Literal["36-parameter", "aCompCor"]]
+    vmhc: bool = False
 
     @classmethod
     def validate_namespace(cls, ns: argparse.Namespace) -> QCArgs:
@@ -37,6 +38,7 @@ class QCArgs(BaseArgs):
             task=ns.task,
             start_tr=ns.start_tr,
             regressor=ns.regressor,
+            vmhc=ns.vmhc,
         )
 
 
@@ -57,6 +59,7 @@ def main(args: QCArgs) -> int:
             tmp_dir=args.tmp_dir,
             ants_threads=args.ants_threads,
         ),
+        vmhc=args.vmhc,
     )
     return 0
 
@@ -91,6 +94,15 @@ def register_command(
         help=(
             "Space-delimited nuisance regression method(s) used in "
             "functional preprocessing."
+        ),
+    )
+
+    parser.add_argument(
+        "--vmhc",
+        action="store_true",
+        help=(
+            "Also report normalization overlap for the symmetric template used "
+            "by VMHC. Requires `rbc functional --vmhc` outputs. Off by default."
         ),
     )
 

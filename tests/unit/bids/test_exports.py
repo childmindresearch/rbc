@@ -16,7 +16,7 @@ import pytest
 from rbc.bids.anatomical import export_anatomical
 from rbc.bids.functional import export_functional, resolve_functional
 from rbc.bids.metrics import export_metrics, resolve_metrics
-from rbc.bids.qc import export_qc
+from rbc.bids.qc import export_qc, resolve_qc
 from rbc.context import RunContext
 from rbc.workflows.anatomical import AnatomicalOutputs
 from rbc.workflows.functional import FunctionalOutputs
@@ -410,6 +410,7 @@ class TestExportQC:
         @dataclass
         class _FakeQC:
             qc_file: dict[str, Path] = field(default_factory=dict)
+            sym_qc_file: Path | None = None
 
         mni = func_bids.derive(space="MNI152NLin6Asym")
         qc = _FakeQC(qc_file={"36-parameter": _dummy(workdir, "qc.tsv")})
@@ -427,6 +428,7 @@ class TestExportQC:
         @dataclass
         class _FakeQC:
             qc_file: dict[str, Path] = field(default_factory=dict)
+            sym_qc_file: Path | None = None
 
         regs = ["36-parameter", "aCompCor"]
         mni = func_bids.derive(space="MNI152NLin6Asym")
@@ -434,3 +436,33 @@ class TestExportQC:
         export_qc(mni, qc, regressors=regs)  # type: ignore[arg-type]
         saved = list(pipe_ctx.output_dir.rglob("*.tsv"))
         assert len(saved) == 2
+
+    @pytest.mark.parametrize("vmhc", [True, False])
+    def test_sym_qc_file(
+        self, func_bids: Bids, workdir: Path, pipe_ctx: RunContext, *, vmhc: bool
+    ) -> None:
+        """The symmetric TSV is saved in its own space only when present."""
+        from rbc.workflows.qc import QCOutputs
+
+        qc = QCOutputs(
+            qc_file={"36-parameter": _dummy(workdir, "qc.tsv")},
+            sym_qc_file=_dummy(workdir, "sym.tsv") if vmhc else None,
+        )
+        mni = func_bids.derive(space="MNI152NLin6Asym")
+        export_qc(mni, qc, regressors=["36-parameter"])
+        saved = [p.name for p in pipe_ctx.output_dir.rglob("*MNI152NLin6Sym*")]
+        if not vmhc:
+            assert saved == []
+            return
+        assert len(saved) == 1
+        assert saved[0].endswith("_space-MNI152NLin6Sym_desc-norm_quality.tsv")
+
+
+def test_resolve_qc_missing_sym_mask() -> None:
+    """A missing symmetric mask points to `rbc functional --vmhc`."""
+    func_mni = Mock()
+    func_mni.derive.return_value.expect.side_effect = FileNotFoundError("no mask")
+    with pytest.raises(FileNotFoundError, match="rbc functional --vmhc"):
+        resolve_qc(
+            Mock(), func_mni, Mock(), Mock(), regressors=["36-parameter"], vmhc=True
+        )

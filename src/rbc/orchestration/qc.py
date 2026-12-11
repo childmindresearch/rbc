@@ -121,6 +121,7 @@ def run(
     mni_brain_mask_2mm: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
     func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     runner_config: RunnerConfig | None = None,
+    vmhc: bool = False,
 ) -> None:
     """Run the QC pipeline for all matching subjects/sessions.
 
@@ -133,6 +134,11 @@ def run(
         func_template: Template brain used as the report's normalization
             background (default: MNI152 2 mm).
         runner_config: Execution backend configuration.
+        vmhc: Also report normalization overlap for the symmetric template.
+
+    Raises:
+        FileNotFoundError: If any matched run is missing a required derivative.
+            Raised before QC is computed for any run.
     """
     config = runner_config or RunnerConfig()
     init_runner(config)
@@ -151,14 +157,15 @@ def run(
         pl.col("space") == TemplateSpace.MNI152NLIN6ASYM,
     )
 
-    for _, group in tqdm(df.group_by(SUB_SES_QUERY), disable=not verbose):
+    # Resolve every run's inputs up front so missing derivatives fail early
+    sessions = []
+    for _, group in df.group_by(SUB_SES_QUERY):
         sub: str = group["sub"][0]
         ses: str | None = group["ses"][0] or None
         pipe_ctx = RunContext(sub=sub, ses=ses, output_dir=output_dir)
 
+        runs = []
         for deriv_run in discover_derivative_runs(group):
-            task = str(deriv_run.entities.get("task", ""))
-            run_idx = int(deriv_run.entities.get("run", 0))
             func = pipe_ctx.bids(datatype=Datatype.FUNC, entities=deriv_run.entities)
             func_mni = func.derive(space=TemplateSpace.MNI152NLIN6ASYM)
 
@@ -168,8 +175,17 @@ def run(
                 pipe_ctx,
                 full_df,
                 regressors=regressors,
+                vmhc=vmhc,
             )
+            runs.append((deriv_run, func_mni, resolved))
+        sessions.append((pipe_ctx, runs))
 
+    for pipe_ctx, runs in tqdm(sessions, disable=not verbose):
+        sub = pipe_ctx.sub
+        ses = pipe_ctx.ses
+        for deriv_run, func_mni, resolved in runs:
+            task = str(deriv_run.entities.get("task", ""))
+            run_idx = int(deriv_run.entities.get("run", 0))
             qc_outputs = single_session_qc(
                 **resolved,
                 sub=sub,

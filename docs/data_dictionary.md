@@ -88,7 +88,7 @@ All metrics files include `space-MNI152NLin6Asym` in the filename (omitted from 
 
 ## VMHC outputs
 
-Voxel-mirrored homotopic connectivity (VMHC) is optional and off by default. Pass `--vmhc` to `rbc anatomical`, `rbc functional` and `rbc metrics` (in that order), or once to `rbc all`. It is not part of the RBC protocol and is not available for longitudinal workflows. These files are produced only with `--vmhc`, in addition to the outputs above. `MNI152NLin6Sym` is the left-right symmetric MNI152 template.
+Voxel-mirrored homotopic connectivity (VMHC) is optional and off by default. Pass `--vmhc` to `rbc anatomical`, `rbc functional`, then `rbc metrics` and `rbc qc`, or once to `rbc all`. It is not part of the RBC protocol and is not available for longitudinal workflows. These files are produced only with `--vmhc`, in addition to the outputs above. `MNI152NLin6Sym` is the left-right symmetric MNI152 template.
 
 | File | Suffix | Description | Created by | Format |
 | --- | --- | --- | --- | --- |
@@ -97,8 +97,25 @@ Voxel-mirrored homotopic connectivity (VMHC) is optional and off by default. Pas
 | `*_space-MNI152NLin6Sym_desc-bold_mask.nii.gz` | `mask` | Brain mask warped to the symmetric template at 2 mm (`rbc functional`) | ANTs resampling | 3D NIfTI, binary mask |
 | `*_space-MNI152NLin6Sym_reg-{regressor}_desc-preproc_bold.nii.gz` | `bold` | Denoised BOLD in the symmetric template after nuisance regression and bandpass filtering (`rbc functional`) | ANTs resampling, AFNI 3dTproject -bandpass | 4D NIfTI |
 | `*_space-MNI152NLin6Sym_reg-{regressor}_desc-smooth_vmhc.nii.gz` | `vmhc` | Pearson r between each voxel's smoothed timeseries and that of its left-right mirror voxel. Raw r, no Fisher z-transform (`rbc metrics`) | AFNI 3dBlurToFWHM, FSL fslswapdim, AFNI 3dTcorrelate | 3D NIfTI |
+| `*_space-MNI152NLin6Sym_desc-norm_quality.tsv` | `quality` | Single-row TSV with the overlap between the symmetric-template brain mask and the template brain (`rbc qc`) | QC aggregation | TSV, 1 row |
 
 The BOLD is smoothed before the correlation with the `--fwhm` value used for the other metrics (default 6 mm).
+
+### VMHC QC columns
+
+The symmetric-template normalization check is reported only. It does not affect the [pass/fail criteria](#qc-outputs). One file is written per run, since the values do not depend on the nuisance regressor.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `sub` | string | Subject identifier |
+| `ses` | string | Session label |
+| `task` | string | Task label |
+| `run` | integer | Run number |
+| `space` | string | Coordinate space (`MNI152NLin6Sym`) |
+| `normDice` | float | Dice coefficient for T1w-to-symmetric-template normalization overlap |
+| `normJaccard` | float | Jaccard index for T1w-to-symmetric-template normalization overlap |
+| `normCrossCorr` | float | Cross-correlation for T1w-to-symmetric-template normalization |
+| `normCoverage` | float | Coverage metric for T1w-to-symmetric-template normalization |
 
 ---
 
