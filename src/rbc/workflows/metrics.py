@@ -1,7 +1,8 @@
 """Derivative metrics workflow.
 
 Orchestrates computation of ALFF, fALFF, ReHo, smoothing, z-scoring,
-and atlas-based timeseries extraction from a cleaned BOLD timeseries.
+atlas-based timeseries extraction from a cleaned BOLD timeseries, and
+optionally VMHC from its symmetric-template counterpart.
 Returns all output paths as a :class:`MetricsOutputs` named tuple.
 No BIDS naming or file copying is performed here -- that responsibility
 belongs to the CLI layer.
@@ -17,6 +18,7 @@ from rbc.core.metrics.reho import compute_reho
 from rbc.core.metrics.smoothing import smooth
 from rbc.core.metrics.standardization import compute_zscore
 from rbc.core.metrics.timeseries import compute_timeseries
+from rbc.core.metrics.vmhc import compute_vmhc
 from rbc.core.niwrap import generate_exec_folder
 
 if TYPE_CHECKING:
@@ -41,6 +43,7 @@ class MetricsOutputs(NamedTuple):
         reho_zscored: Z-scored (smoothed) ReHo map.
         timeseries: Atlas-based mean timeseries TSV.
         correlation_matrix: Pairwise correlation matrix TSV.
+        vmhc: VMHC map in symmetric template space (VMHC only).
     """
 
     alff: Path
@@ -54,6 +57,7 @@ class MetricsOutputs(NamedTuple):
     reho_zscored: Path
     timeseries: dict[str, Path]
     correlation_matrix: dict[str, Path]
+    vmhc: Path | None = None
 
 
 def single_session_metrics(
@@ -63,6 +67,10 @@ def single_session_metrics(
     tr: float,
     atlas_files: Mapping[str, Path],
     fwhm: float = 6.0,
+    *,
+    vmhc: bool = False,
+    sym_cleaned_bold: Path | None = None,
+    sym_brain_mask: Path | None = None,
 ) -> MetricsOutputs:
     """Compute all derivative metrics for a single functional run.
 
@@ -72,11 +80,33 @@ def single_session_metrics(
         template_brain_mask: Brain mask warped to template space.
         tr: Repetition time in seconds.
         atlas_files: Mapping of atlas labels to resolved NIfTI file paths.
-        fwhm: Smoothing kernel FWHM in mm.
+        fwhm: Smoothing kernel FWHM in mm. Applied to the ALFF, fALFF and ReHo
+            maps and, with ``vmhc``, reused to smooth ``sym_cleaned_bold``
+            before the correlation (C-PAC uses 6 mm).
+        vmhc: Also compute VMHC. Requires ``sym_cleaned_bold`` and
+            ``sym_brain_mask``.
+        sym_cleaned_bold: Nuisance-regressed & bandpass-filtered BOLD in
+            symmetric template space.
+        sym_brain_mask: Brain mask warped to symmetric template space.
 
     Returns:
         All metric outputs bundled in a :class:`MetricsOutputs` tuple.
+
+    Raises:
+        ValueError: ``vmhc`` is set but a symmetric-space input is not given.
+        FileNotFoundError: ``vmhc`` is set but a symmetric-space input does
+            not exist.
     """
+    # Checked up front so a missing input does not surface after the slow steps.
+    if vmhc:
+        if sym_cleaned_bold is None or sym_brain_mask is None:
+            msg = "vmhc requires 'sym_cleaned_bold' and 'sym_brain_mask'"
+            raise ValueError(msg)
+        for path in (sym_cleaned_bold, sym_brain_mask):
+            if not path.exists():
+                msg = f"VMHC input not found: {path}"
+                raise FileNotFoundError(msg)
+
     work_dir = generate_exec_folder("metrics")
 
     # 1. ALFF / fALFF on regressed BOLD (non-bandpassed)
@@ -119,6 +149,16 @@ def single_session_metrics(
             cleaned_bold, atlas_path, out_dir=atlas_dir
         )
 
+    # 6. VMHC on smoothed BOLD in symmetric template space
+    # Deviation from C-PAC: compute_vmhc zeroes the map outside the brain mask
+    vmhc_path: Path | None = None
+    if vmhc:
+        assert sym_cleaned_bold is not None  # noqa: S101
+        assert sym_brain_mask is not None  # noqa: S101
+        _logger.info("Computing VMHC")
+        sym_smooth = smooth(sym_cleaned_bold, sym_brain_mask, fwhm=fwhm)
+        vmhc_path = compute_vmhc(sym_smooth, sym_brain_mask)
+
     return MetricsOutputs(
         alff=alff_path,
         falff=falff_path,
@@ -133,4 +173,5 @@ def single_session_metrics(
         correlation_matrix={
             label: ts.correlation_matrix for label, ts in ts_outputs.items()
         },
+        vmhc=vmhc_path,
     )

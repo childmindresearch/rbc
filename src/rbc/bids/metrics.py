@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
-from rbc.bids import Suffix, bids_safe_label
+from rbc.bids import Suffix, TemplateSpace, bids_safe_label
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -22,6 +22,8 @@ class MetricsInputs(TypedDict):
     template_brain_mask: Path
     regressed_bold: Path
     cleaned_bold: Path
+    sym_brain_mask: NotRequired[Path]
+    sym_cleaned_bold: NotRequired[Path]
 
 
 def resolve_metrics(
@@ -29,6 +31,7 @@ def resolve_metrics(
     deriv_df: pl.DataFrame,
     *,
     regressor: str,
+    vmhc: bool = False,
 ) -> MetricsInputs:
     """Resolve functional derivatives needed by the metrics workflow.
 
@@ -36,12 +39,17 @@ def resolve_metrics(
         mni_q: Bids builder configured for MNI-space func queries.
         deriv_df: DataFrame of derivative outputs.
         regressor: Single regressor name (e.g. ``"36-parameter"``).
+        vmhc: Also resolve the symmetric-template BOLD and brain mask.
 
     Returns:
         Dict with keys: ``template_brain_mask``, ``regressed_bold``,
-        ``cleaned_bold``.
+        ``cleaned_bold`` (plus ``sym_brain_mask`` and ``sym_cleaned_bold``
+        when ``vmhc`` is set).
+
+    Raises:
+        FileNotFoundError: A required functional derivative is missing.
     """
-    return {
+    inputs: MetricsInputs = {
         "template_brain_mask": mni_q.expect(deriv_df, suffix=Suffix.MASK, desc="bold"),
         "regressed_bold": mni_q.expect(
             deriv_df,
@@ -56,6 +64,22 @@ def resolve_metrics(
             extra={"reg": bids_safe_label(regressor)},
         ),
     }
+    if vmhc:
+        sym_q = mni_q.derive(space=TemplateSpace.MNI152NLIN6SYM)
+        try:
+            inputs["sym_brain_mask"] = sym_q.expect(
+                deriv_df, suffix=Suffix.MASK, desc="bold"
+            )
+            inputs["sym_cleaned_bold"] = sym_q.expect(
+                deriv_df,
+                suffix=Suffix.BOLD,
+                desc="preproc",
+                extra={"reg": bids_safe_label(regressor)},
+            )
+        except FileNotFoundError as err:
+            msg = f"{err}. Run `rbc functional --vmhc` first."
+            raise FileNotFoundError(msg) from err
+    return inputs
 
 
 def export_metrics(
@@ -98,4 +122,11 @@ def export_metrics(
             desc="pearson",
             extension=".tsv",
             atlas=bids_safe_label(atl),
+        )
+    if outputs.vmhc is not None:
+        mex.save(
+            outputs.vmhc,
+            suffix="vmhc",
+            desc="smooth",
+            space=TemplateSpace.MNI152NLIN6SYM,
         )

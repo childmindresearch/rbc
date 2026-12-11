@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from unittest.mock import DEFAULT, patch
 
 import nibabel as nib
 import numpy as np
+import pytest
 
 from rbc.workflows import metrics as metrics_mod
 from rbc.workflows.metrics import single_session_metrics
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
-
-    import pytest
+    from unittest.mock import Mock
 
 
 def _save_nifti(path: Path, data: np.ndarray) -> None:
@@ -109,3 +111,86 @@ def test_atlas_outputs_are_per_atlas(
     corr5 = np.loadtxt(outputs.correlation_matrix["atl5"], delimiter="\t")
     assert corr3.shape == (3, 3)
     assert corr5.shape == (5, 5)
+
+
+@pytest.fixture
+def core_mocks() -> Generator[dict[str, Mock], None, None]:
+    """Patch every core operation used by the workflow."""
+    with patch.multiple(
+        metrics_mod,
+        compute_alff=DEFAULT,
+        compute_reho=DEFAULT,
+        smooth=DEFAULT,
+        compute_zscore=DEFAULT,
+        compute_vmhc=DEFAULT,
+        generate_exec_folder=DEFAULT,
+    ) as mocks:
+        mocks["compute_alff"].return_value = ("alff", "falff")
+        yield mocks
+
+
+def _run_mocked(tmp_path: Path, **kwargs: object) -> metrics_mod.MetricsOutputs:
+    return single_session_metrics(
+        regressed_bold=tmp_path / "regressed.nii.gz",
+        cleaned_bold=tmp_path / "cleaned.nii.gz",
+        template_brain_mask=tmp_path / "mask.nii.gz",
+        tr=2.0,
+        atlas_files={},
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_vmhc_off_by_default(tmp_path: Path, core_mocks: dict[str, Mock]) -> None:
+    """Without vmhc, no VMHC is computed."""
+    outputs = _run_mocked(tmp_path)
+
+    assert outputs.vmhc is None
+    core_mocks["compute_vmhc"].assert_not_called()
+
+
+def test_vmhc_smooths_then_correlates(
+    tmp_path: Path, core_mocks: dict[str, Mock]
+) -> None:
+    """VMHC runs on the symmetric BOLD smoothed at the requested FWHM."""
+    bold = tmp_path / "sym_bold.nii.gz"
+    mask = tmp_path / "sym_mask.nii.gz"
+    bold.touch()
+    mask.touch()
+
+    outputs = _run_mocked(
+        tmp_path, fwhm=4.0, vmhc=True, sym_cleaned_bold=bold, sym_brain_mask=mask
+    )
+
+    core_mocks["smooth"].assert_any_call(bold, mask, fwhm=4.0)
+    core_mocks["compute_vmhc"].assert_called_once_with(
+        core_mocks["smooth"].return_value, mask
+    )
+    assert outputs.vmhc is core_mocks["compute_vmhc"].return_value
+
+
+@pytest.mark.parametrize(
+    ("given", "error"),
+    [(False, ValueError), (True, FileNotFoundError)],
+    ids=["not-given", "not-on-disk"],
+)
+def test_vmhc_missing_input_fails_early(
+    tmp_path: Path,
+    core_mocks: dict[str, Mock],
+    *,
+    given: bool,
+    error: type[Exception],
+) -> None:
+    """Missing symmetric inputs raise before any computation."""
+    kwargs = (
+        {
+            "sym_cleaned_bold": tmp_path / "absent_bold.nii.gz",
+            "sym_brain_mask": tmp_path / "absent_mask.nii.gz",
+        }
+        if given
+        else {}
+    )
+
+    with pytest.raises(error):
+        _run_mocked(tmp_path, vmhc=True, **kwargs)
+
+    core_mocks["compute_alff"].assert_not_called()

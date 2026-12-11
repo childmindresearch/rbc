@@ -90,3 +90,15 @@ def pipeline_data(
     manifest["func"] = _to_dict(func)
     manifest["template_brain_mask"] = str(template_brain_mask)
     return PipelineData(anat=anat, func=func, template_brain_mask=template_brain_mask)
+
+
+@pytest.fixture(scope="session")
+def vmhc_func(
+    test_subject: TestSubjectData,
+    pipeline_data: PipelineData,
+    run_functional: Callable[..., FunctionalOutputs],
+) -> FunctionalOutputs:
+    """Functional run with VMHC, otherwise same inputs as ``pipeline_data``."""
+    sym_xfm = anatomical_preprocess(test_subject.t1w, vmhc=True).anat_to_symtemplate_xfm
+    assert sym_xfm is not None
+    return run_functional(pipeline_data.anat, anat_to_symtemplate=sym_xfm)
