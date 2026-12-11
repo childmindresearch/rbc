@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 from rbc.cli.functional import FunctionalArgs
+from rbc.cli.main import create_parser
 from rbc_resources import REGISTRATION_TEMPLATES
 
 
@@ -38,6 +39,7 @@ class TestFunctionalArgs:
             func_template_mask=None,
             func_template_ref=None,
             ants_threads=1,
+            vmhc=False,
         )
 
     def test_validate_namespace(self, func_namespace: argparse.Namespace) -> None:
@@ -106,3 +108,12 @@ class TestFunctionalArgs:
         assert args.func_template == REGISTRATION_TEMPLATES.brain_2mm
         assert args.func_template_mask == REGISTRATION_TEMPLATES.brain_mask_2mm
         assert args.func_template_ref == REGISTRATION_TEMPLATES.bold_ref
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [([], False), (["--vmhc"], True)], ids=["off", "on"]
+)
+def test_vmhc_flag(extra: list[str], *, expected: bool) -> None:
+    """--vmhc is off by default and enabled by the flag."""
+    args = create_parser().parse_args(["functional", "/input", "-o", "/output", *extra])
+    assert args.vmhc is expected

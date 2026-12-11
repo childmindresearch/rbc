@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple, TypedDict
+from typing import TYPE_CHECKING, NamedTuple, NotRequired, TypedDict
 
 import polars as pl
 
@@ -64,24 +64,32 @@ class FunctionalInputs(TypedDict):
     csf_mask: Path
     wm_mask: Path
     anat_to_template: Path
+    anat_to_symtemplate: NotRequired[Path]
 
 
 def resolve_functional(
     anat_q: Bids,
     anat_df: pl.DataFrame,
+    *,
+    vmhc: bool = False,
 ) -> FunctionalInputs:
     """Resolve anatomical prerequisites needed by functional preprocessing.
 
     Args:
         anat_q: Bids builder for anatomical datatype queries.
         anat_df: DataFrame of anatomical derivatives.
+        vmhc: Also resolve the T1w-to-symmetric-template warp.
 
     Returns:
         Dict with keys matching ``single_session_preprocess`` parameters:
         ``t1w_brain``, ``wm_bbr_mask``, ``brain_mask``, ``csf_mask``,
-        ``wm_mask``, ``anat_to_template``.
+        ``wm_mask``, ``anat_to_template`` (plus ``anat_to_symtemplate``
+        when ``vmhc`` is set).
+
+    Raises:
+        FileNotFoundError: A required anatomical derivative is missing.
     """
-    return {
+    inputs: FunctionalInputs = {
         "t1w_brain": anat_q.expect(anat_df, suffix=Suffix.T1W, desc="brain"),
         "wm_bbr_mask": anat_q.expect(anat_df, suffix=Suffix.MASK, desc="wmBBR"),
         "brain_mask": anat_q.expect(anat_df, suffix=Suffix.MASK, desc="T1w"),
@@ -97,6 +105,21 @@ def resolve_functional(
             },
         ),
     }
+    if vmhc:
+        try:
+            inputs["anat_to_symtemplate"] = anat_q.expect(
+                anat_df,
+                suffix="xfm",
+                extra={
+                    "to": TemplateSpace.MNI152NLIN6SYM,
+                    "from": "T1w",
+                    "mode": "image",
+                },
+            )
+        except FileNotFoundError as err:
+            msg = f"{err}. Run `rbc anatomical --vmhc` first."
+            raise FileNotFoundError(msg) from err
+    return inputs
 
 
 def export_functional(
@@ -181,5 +204,17 @@ def export_functional(
         )
     mni.save(outputs.template_bold, suffix=Suffix.BOLD, desc="preproc")
     mni.save(outputs.template_brain_mask, suffix=Suffix.MASK, desc="bold")
+
+    # Symmetric-template derivatives (VMHC only)
+    sym = func.derive(space=TemplateSpace.MNI152NLIN6SYM)
+    for reg, path in (outputs.sym_cleaned_bold or {}).items():
+        sym.save(
+            path,
+            suffix=Suffix.BOLD,
+            desc="preproc",
+            extra={"reg": bids_safe_label(reg)},
+        )
+    if outputs.sym_brain_mask is not None:
+        sym.save(outputs.sym_brain_mask, suffix=Suffix.MASK, desc="bold")
 
     return mni

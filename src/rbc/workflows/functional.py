@@ -35,7 +35,7 @@ from rbc.core.functional import (
     truncate_trs,
 )
 from rbc.core.niwrap import generate_exec_folder
-from rbc_resources import REGISTRATION_TEMPLATES
+from rbc_resources import REGISTRATION_TEMPLATES, SYMMETRIC_TEMPLATES
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -83,6 +83,10 @@ class FunctionalOutputs(NamedTuple):
             file, matching what ``3dTproject -bandpass`` actually applied.
             For BIDS export only.
         template_brain_mask: Brain mask warped to template space.
+        sym_cleaned_bold: Nuisance-regressed & bandpass-filtered BOLD in
+            symmetric template space (VMHC only).
+        sym_brain_mask: Brain mask warped to symmetric template space
+            (VMHC only).
     """
 
     reoriented_bold: Path
@@ -107,6 +111,8 @@ class FunctionalOutputs(NamedTuple):
     regressor_file: dict[str, Path]
     bpf_regressor_file: dict[str, Path]
     template_brain_mask: Path
+    sym_cleaned_bold: dict[str, Path] | None = None
+    sym_brain_mask: Path | None = None
 
 
 def _warp_mask_to_template(mask: Path, reference: Path, transform: Path) -> Path:
@@ -152,6 +158,7 @@ def single_session_preprocess(
     func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     func_template_mask: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
     func_template_ref: Path = REGISTRATION_TEMPLATES.bold_ref,
+    anat_to_symtemplate: Path | None = None,
 ) -> FunctionalOutputs:
     """Run the full functional preprocessing pipeline for one session.
 
@@ -182,6 +189,9 @@ def single_session_preprocess(
         on template-space BOLD (Hallquist 2013).
     17. Export bandpass-filtered regressors.
 
+    When ``anat_to_symtemplate`` is given (VMHC), steps 13, 14 and 16 are
+    repeated in symmetric template space, reusing the native-space regressors.
+
     Args:
         in_bold: Raw BOLD timeseries to preprocess.
         t1w_brain: Skull-stripped T1w brain from anatomical pipeline.
@@ -200,6 +210,8 @@ def single_session_preprocess(
         func_template: Brain template for functional resampling (default: MNI152 2 mm).
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
+        anat_to_symtemplate: T1w-to-symmetric-template composite warp. When
+            given, also produce the symmetric-space outputs needed for VMHC.
 
     Returns:
         All output paths bundled in a :class:`FunctionalOutputs` tuple.
@@ -369,6 +381,34 @@ def single_session_preprocess(
             f_high=0.1,
         )
 
+    sym_cleaned_bold: dict[str, Path] | None = None
+    sym_brain_mask: Path | None = None
+    if anat_to_symtemplate is not None:
+        # 13b/14b/16b. Same as above, in symmetric template space (VMHC).
+        # --func-template does not apply: the L/R mirror needs a symmetric grid.
+        _logger.info("Resampling BOLD to symmetric template space (single-step)")
+        sym_bold = resample_bold_to_template(
+            stc_bold=st_corrected,
+            motion_mat_dir=mc.mat_dir,
+            bold_to_anat=bbr.out_matrix_file,
+            anat_to_template=anat_to_symtemplate,
+            bold_ref=masking.skull_stripped_bold,
+            template=SYMMETRIC_TEMPLATES.brain_2mm,
+            t1w_brain=t1w_brain,
+            distortion_warp=distortion_warp,
+        )
+        sym_brain_mask = _warp_mask_to_template(
+            brain_mask, SYMMETRIC_TEMPLATES.brain_2mm, anat_to_symtemplate
+        )
+        sym_cleaned_bold = {}
+        for regressor in regressor_set:
+            _logger.info("%s nuisance regression + bandpass (symmetric)", regressor)
+            sym_cleaned_bold[regressor] = apply_regression_bandpass(
+                bold_file=sym_bold,
+                brain_mask_file=sym_brain_mask,
+                regressor_file=regressors[regressor].regressor_file,
+            ).regressed_bold
+
     return FunctionalOutputs(
         reoriented_bold=reoriented.out_file,
         truncated_bold=truncated,
@@ -392,4 +432,6 @@ def single_session_preprocess(
         regressor_file=raw_regressors,
         bpf_regressor_file=filtered_regressors,
         template_brain_mask=tmpl_brain,
+        sym_cleaned_bold=sym_cleaned_bold,
+        sym_brain_mask=sym_brain_mask,
     )

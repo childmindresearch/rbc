@@ -169,7 +169,8 @@ def register_command(
         "--vmhc",
         action="store_true",
         help=(
-            "Compute the voxel-mirrored homotopic connectivity (VMHC) derivative. "
+            "Also produce the symmetric MNI152 space outputs for voxel-mirrored "
+            "homotopic connectivity (VMHC) in all stages that support it. "
             "Off by default."
         ),
     )
