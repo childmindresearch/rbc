@@ -150,7 +150,7 @@ def register_command(
         "--fwhm",
         type=float,
         default=6.0,
-        help="Smoothing kernel FWHM in mm.",
+        help="Smoothing kernel FWHM in mm. Also smooths the BOLD for --vmhc.",
     )
     parser.add_argument(
         "--start-tr",

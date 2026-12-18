@@ -76,7 +76,7 @@ def run(
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
         vmhc: Also produce symmetric-template outputs (anatomical and
-            functional) for VMHC.
+            functional) and compute VMHC.
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -156,6 +156,11 @@ def run(
                     tr=func_metadata.tr,
                     atlas_files=atlas_files,
                     fwhm=fwhm,
+                    vmhc=vmhc,
+                    sym_cleaned_bold=(func_outputs.sym_cleaned_bold or {}).get(
+                        regressor
+                    ),
+                    sym_brain_mask=func_outputs.sym_brain_mask,
                 )
                 export_metrics(
                     mni,

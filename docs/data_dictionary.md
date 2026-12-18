@@ -86,6 +86,22 @@ All metrics files include `space-MNI152NLin6Asym` in the filename (omitted from 
 
 ---
 
+## VMHC outputs
+
+Voxel-mirrored homotopic connectivity (VMHC) is optional and off by default. Pass `--vmhc` to `rbc anatomical`, `rbc functional` and `rbc metrics` (in that order), or once to `rbc all`. It is not part of the RBC protocol and is not available for longitudinal workflows. These files are produced only with `--vmhc`, in addition to the outputs above. `MNI152NLin6Sym` is the left-right symmetric MNI152 template.
+
+| File | Suffix | Description | Created by | Format |
+| --- | --- | --- | --- | --- |
+| `*_from-T1w_to-MNI152NLin6Sym_mode-image_xfm.nii.gz` | `xfm` | Warp field mapping subject anatomy to the symmetric template (`rbc anatomical`) | ANTs registration | 3D NIfTI, displacement field |
+| `*_from-MNI152NLin6Sym_to-T1w_mode-image_xfm.nii.gz` | `xfm` | Inverse warp field mapping the symmetric template back to subject anatomy (`rbc anatomical`) | ANTs registration | 3D NIfTI, displacement field |
+| `*_space-MNI152NLin6Sym_desc-bold_mask.nii.gz` | `mask` | Brain mask warped to the symmetric template at 2 mm (`rbc functional`) | ANTs resampling | 3D NIfTI, binary mask |
+| `*_space-MNI152NLin6Sym_reg-{regressor}_desc-preproc_bold.nii.gz` | `bold` | Denoised BOLD in the symmetric template after nuisance regression and bandpass filtering (`rbc functional`) | ANTs resampling, AFNI 3dTproject -bandpass | 4D NIfTI |
+| `*_space-MNI152NLin6Sym_reg-{regressor}_desc-smooth_vmhc.nii.gz` | `vmhc` | Pearson r between each voxel's smoothed timeseries and that of its left-right mirror voxel. Raw r, no Fisher z-transform (`rbc metrics`) | AFNI 3dBlurToFWHM, FSL fslswapdim, AFNI 3dTcorrelate | 3D NIfTI |
+
+The BOLD is smoothed before the correlation with the `--fwhm` value used for the other metrics (default 6 mm).
+
+---
+
 ## QC outputs
 
 Produced by `rbc qc`. A single summary file per functional run containing quality control metrics in [XCP-D](https://xcp-d.readthedocs.io/) format.

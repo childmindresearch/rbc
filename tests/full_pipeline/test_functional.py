@@ -10,12 +10,10 @@ import numpy as np
 import pytest
 
 from rbc.metadata import FunctionalMetadata
-from rbc.workflows import FunctionalOutputs, anatomical_preprocess
+from rbc.workflows import FunctionalOutputs
 from rbc_resources import SYMMETRIC_TEMPLATES
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from conftest import TestSubjectData
     from full_pipeline.conftest import PipelineData
 
@@ -53,18 +51,6 @@ def _assert_same(baseline: object, current: object, label: str) -> None:
                 for p in (old, new)
             )
             assert old_lines == new_lines, f"{label} changed when vmhc is enabled"
-
-
-@pytest.fixture(scope="module")
-def vmhc_func(
-    test_subject: TestSubjectData,
-    pipeline_data: PipelineData,
-    run_functional: Callable[..., FunctionalOutputs],
-) -> FunctionalOutputs:
-    """Functional run with VMHC, otherwise same inputs as ``pipeline_data``."""
-    sym_xfm = anatomical_preprocess(test_subject.t1w, vmhc=True).anat_to_symtemplate_xfm
-    assert sym_xfm is not None
-    return run_functional(pipeline_data.anat, anat_to_symtemplate=sym_xfm)
 
 
 def test_single_session_preprocess(pipeline_data: PipelineData) -> None:

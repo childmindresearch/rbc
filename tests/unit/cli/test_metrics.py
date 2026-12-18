@@ -32,6 +32,7 @@ def base_args(tmp_path: Path) -> argparse.Namespace:
         fwhm=6.0,
         regressor=["36-parameter"],
         tr=None,
+        vmhc=False,
         tmp_dir=None,
         ants_threads=1,
     )
@@ -231,3 +232,12 @@ class TestResolveAtlasArgs:
         (d2 / "dup.nii.gz").touch()
         with pytest.raises(ValueError, match="Duplicate atlas label"):
             _resolve_atlas_args([str(d1 / "dup.nii.gz"), str(d2 / "dup.nii.gz")])
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [([], False), (["--vmhc"], True)], ids=["off", "on"]
+)
+def test_vmhc_flag(extra: list[str], *, expected: bool) -> None:
+    """--vmhc is off by default and enabled by the flag."""
+    args = create_parser().parse_args(["metrics", "/input", "-o", "/output", *extra])
+    assert args.vmhc is expected
