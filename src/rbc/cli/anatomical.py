@@ -29,6 +29,7 @@ class AnatomicalArgs(BaseArgs):
 
     brain_extraction_templates: BrainExtractionTemplates
     registration_template: Path
+    vmhc: bool = False
 
     @classmethod
     def validate_namespace(cls, ns: argparse.Namespace) -> AnatomicalArgs:
@@ -39,6 +40,7 @@ class AnatomicalArgs(BaseArgs):
             registration_template=_or_default(
                 ns.anat_template, REGISTRATION_TEMPLATES.brain_1mm
             ),
+            vmhc=ns.vmhc,
         )
 
 
@@ -53,6 +55,7 @@ def main(args: AnatomicalArgs) -> int:
         ),
         brain_extraction_templates=args.brain_extraction_templates,
         registration_template=args.registration_template,
+        vmhc=args.vmhc,
         runner_config=RunnerConfig(
             runner=args.runner,
             verbose=bool(args.verbose),
@@ -73,6 +76,15 @@ def register_command(
         description="RBC anatomical workflow",
         help="Anatomical workflow",
         usage="rbc anatomical INPUT_DIR [INPUT_DIR ...] -o OUTPUT_DIR [options]",
+    )
+
+    parser.add_argument(
+        "--vmhc",
+        action="store_true",
+        help=(
+            "Also register T1w to the symmetric MNI152 template (for VMHC). "
+            "Off by default."
+        ),
     )
 
     templates = parser.add_argument_group("template overrides")

@@ -42,6 +42,7 @@ def base_args(tmp_path: Path) -> argparse.Namespace:
         func_template_mask=None,
         func_template_ref=None,
         ants_threads=1,
+        vmhc=False,
     )
 
 
@@ -165,6 +166,13 @@ class TestAllRegistration:
         parser = create_parser()
         args = parser.parse_args(["all", "/input", "-o", "/output"])
         assert args.regressor == ["36-parameter"]
+
+    def test_all_parser_vmhc_flag(self) -> None:
+        """Test --vmhc is off by default and enabled by the flag."""
+        parser = create_parser()
+        assert parser.parse_args(["all", "/input", "-o", "/output"]).vmhc is False
+        args = parser.parse_args(["all", "/input", "-o", "/output", "--vmhc"])
+        assert args.vmhc is True
 
     def test_all_parser_has_task(self) -> None:
         """Test all subparser includes --task argument."""

@@ -51,6 +51,7 @@ def run(
     func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     func_template_mask: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
     func_template_ref: Path = REGISTRATION_TEMPLATES.bold_ref,
+    vmhc: bool = False,
     runner_config: RunnerConfig | None = None,
 ) -> None:
     """Run the full pipeline (anat + func + metrics + QC) per session.
@@ -72,6 +73,7 @@ def run(
         func_template: Brain template for functional resampling (default: MNI152 2 mm).
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
+        vmhc: Also register T1w to the symmetric template (for VMHC).
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -107,6 +109,7 @@ def run(
             pipe_ctx,
             brain_extraction_templates=brain_extraction_templates,
             registration_template=registration_template,
+            vmhc=vmhc,
         )
 
         # --- Functional + Metrics + QC (per BOLD run) ---
