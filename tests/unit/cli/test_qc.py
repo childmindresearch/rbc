@@ -32,6 +32,7 @@ def base_args(tmp_path: Path) -> argparse.Namespace:
         regressor=["36-parameter"],
         tmp_dir=None,
         ants_threads=1,
+        vmhc=False,
     )
 
 
@@ -153,3 +154,12 @@ class TestQCRegistration:
         parser = create_parser()
         args = parser.parse_args(["qc", "/input", "-o", "/output"])
         assert args.start_tr == 2
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [([], False), (["--vmhc"], True)], ids=["off", "on"]
+)
+def test_vmhc_flag(extra: list[str], *, expected: bool) -> None:
+    """--vmhc is off by default and enabled by the flag."""
+    args = create_parser().parse_args(["qc", "/input", "-o", "/output", *extra])
+    assert args.vmhc is expected
