@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
 import polars as pl
+import pytest
 
 from rbc.bids.functional import FunctionalInputs, FunctionalRun
 from rbc.context import RunContext
@@ -194,7 +195,10 @@ class TestProcessSessionAnatInputs:
 class TestAllPipelineAnatHandoff:
     """Tests that all.run() passes anatomical outputs to functional stage."""
 
-    def test_anat_outputs_forwarded_as_anat_inputs(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("vmhc", [True, False])
+    def test_anat_outputs_forwarded_as_anat_inputs(
+        self, tmp_path: Path, *, vmhc: bool
+    ) -> None:
         """all.run() constructs anat_inputs from AnatomicalOutputs fields."""
         from rbc.orchestration import Filters
         from rbc.orchestration.all import run
@@ -210,6 +214,7 @@ class TestAllPipelineAnatHandoff:
             wm_bbr_mask=_FAKE / "wm_bbr.nii.gz",
             anat_to_template_xfm=_FAKE / "anat_to_template.nii.gz",
             template_to_anat_xfm=_FAKE / "template_to_anat.nii.gz",
+            anat_to_symtemplate_xfm=_FAKE / "anat_to_sym.h5" if vmhc else None,
         )
 
         raw_df = pl.DataFrame(
@@ -250,6 +255,7 @@ class TestAllPipelineAnatHandoff:
                 atlas_files={},
                 fwhm=6.0,
                 start_tr=2,
+                vmhc=vmhc,
             )
 
             mock_func.assert_called_once()
@@ -264,3 +270,92 @@ class TestAllPipelineAnatHandoff:
             assert (
                 passed_inputs["anat_to_template"] == anat_outputs.anat_to_template_xfm
             )
+            assert call_kwargs["vmhc"] is vmhc
+            assert passed_inputs.get("anat_to_symtemplate") == (
+                anat_outputs.anat_to_symtemplate_xfm
+            )
+
+
+class TestProcessSessionVmhc:
+    """Tests for the vmhc option on process_session."""
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_symmetric_warp_forwarded_only_when_enabled(
+        self, tmp_path: Path, *, enabled: bool
+    ) -> None:
+        """The symmetric warp reaches the workflow only with vmhc."""
+        from rbc.bids.session import SessionTables
+        from rbc.orchestration.functional import process_session
+
+        session = SessionTables(anat=_ANAT_DF, func=_BOLD_DF)
+        pipe_ctx = RunContext(sub="01", ses="baseline", output_dir=tmp_path)
+        sym = _FAKE / "anat2sym.h5"
+        anat_inputs: FunctionalInputs = {**_ANAT_INPUTS, "anat_to_symtemplate": sym}
+
+        with _patch_process_session() as (_, mock_preprocess, _):
+            process_session(
+                session,
+                pipe_ctx,
+                regressors=["36-parameter"],
+                anat_inputs=anat_inputs,
+                vmhc=enabled,
+            )
+            forwarded = mock_preprocess.call_args.kwargs["anat_to_symtemplate"]
+            assert forwarded == (sym if enabled else None)
+
+    def test_vmhc_without_symmetric_warp_raises(self, tmp_path: Path) -> None:
+        """Missing symmetric warp fails before any preprocessing."""
+        from rbc.bids.session import SessionTables
+        from rbc.orchestration.functional import process_session
+
+        session = SessionTables(anat=_ANAT_DF, func=_BOLD_DF)
+        pipe_ctx = RunContext(sub="01", ses="baseline", output_dir=tmp_path)
+
+        with _patch_process_session() as (_, mock_preprocess, _):
+            with pytest.raises(ValueError, match="anat_to_symtemplate"):
+                process_session(
+                    session,
+                    pipe_ctx,
+                    regressors=["36-parameter"],
+                    anat_inputs=_ANAT_INPUTS,
+                    vmhc=True,
+                )
+            mock_preprocess.assert_not_called()
+
+
+class TestRunPreflight:
+    """run() checks anatomical derivatives for all sessions up front."""
+
+    def test_missing_anat_in_later_session_blocks_all_processing(
+        self, tmp_path: Path
+    ) -> None:
+        """A later session's missing derivative stops the first from running."""
+        from rbc.orchestration import Filters
+        from rbc.orchestration.functional import run
+
+        df = pl.DataFrame({"sub": ["01", "02"], "ses": ["a", "a"]})
+        filters = Mock(spec=Filters)
+        filters.apply.return_value = df
+
+        with (
+            patch("rbc.orchestration.functional.init_runner"),
+            patch("rbc.orchestration.functional.load_table"),
+            patch("rbc.orchestration.functional.load_session"),
+            patch(
+                "rbc.orchestration.functional.discover_functional",
+                return_value=[_mock_func_run()],
+            ),
+            patch(
+                "rbc.orchestration.functional.resolve_functional",
+                side_effect=[_ANAT_INPUTS, FileNotFoundError("no xfm")],
+            ),
+            patch("rbc.orchestration.functional.process_session") as process,
+        ):
+            with pytest.raises(FileNotFoundError, match="sub-02 ses-a: no xfm"):
+                run(
+                    [tmp_path],
+                    tmp_path / "out",
+                    filters=filters,
+                    regressors=["36-parameter"],
+                )
+            process.assert_not_called()

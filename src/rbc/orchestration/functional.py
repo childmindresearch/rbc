@@ -44,6 +44,7 @@ def process_session(
     func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     func_template_mask: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
     func_template_ref: Path = REGISTRATION_TEMPLATES.bold_ref,
+    vmhc: bool = False,
 ) -> list[tuple[FunctionalOutputs, Bids, FunctionalMetadata]]:
     """Run functional preprocessing for one session.
 
@@ -58,11 +59,19 @@ def process_session(
         func_template: Brain template for functional resampling (default: MNI152 2 mm).
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
+        vmhc: Also produce symmetric-space outputs for VMHC.
 
     Returns:
         List of (outputs, mni_builder, metadata) per BOLD run,
         for use by downstream workflows (metrics, QC).
+
+    Raises:
+        ValueError: ``vmhc`` is set but ``anat_inputs`` has no symmetric warp.
     """
+    if vmhc and anat_inputs is not None and "anat_to_symtemplate" not in anat_inputs:
+        msg = "vmhc requires 'anat_to_symtemplate' in anat_inputs"
+        raise ValueError(msg)
+
     results = []
     for func_run in discover_functional(session):
         log_image_summary(func_run.path, label="Functional BOLD")
@@ -71,7 +80,7 @@ def process_session(
             resolved = anat_inputs
         else:
             anat_q = pipe_ctx.bids(datatype=Datatype.ANAT)
-            resolved = resolve_functional(anat_q, func_run.anat_df)
+            resolved = resolve_functional(anat_q, func_run.anat_df, vmhc=vmhc)
 
         func_metadata = FunctionalMetadata.load(func_run.path, tr_override=tr)
 
@@ -88,6 +97,7 @@ def process_session(
             func_template=func_template,
             func_template_mask=func_template_mask,
             func_template_ref=func_template_ref,
+            anat_to_symtemplate=resolved["anat_to_symtemplate"] if vmhc else None,
         )
 
         func = pipe_ctx.bids(datatype=Datatype.FUNC, entities=func_run.entities)
@@ -95,6 +105,33 @@ def process_session(
         results.append((outputs, mni, func_metadata))
 
     return results
+
+
+def _check_anat_inputs(
+    sessions: Sequence[tuple[RunContext, SessionTables]],
+    *,
+    vmhc: bool,
+) -> None:
+    """Fail before any processing if anatomical derivatives are missing.
+
+    Args:
+        sessions: Every (context, tables) pair about to be processed.
+        vmhc: Also require the symmetric-template warp.
+
+    Raises:
+        FileNotFoundError: Lists every session with a missing derivative.
+    """
+    errors: dict[str, None] = {}  # ordered set: runs often share one anat
+    for pipe_ctx, session in sessions:
+        anat_q = pipe_ctx.bids(datatype=Datatype.ANAT)
+        for func_run in discover_functional(session):
+            try:
+                resolve_functional(anat_q, func_run.anat_df, vmhc=vmhc)
+            except FileNotFoundError as err:
+                errors[f"sub-{pipe_ctx.sub} ses-{pipe_ctx.ses}: {err}"] = None
+    if errors:
+        msg = "Missing anatomical derivatives:\n" + "\n".join(errors)
+        raise FileNotFoundError(msg)
 
 
 def run(
@@ -107,6 +144,7 @@ def run(
     func_template: Path = REGISTRATION_TEMPLATES.brain_2mm,
     func_template_mask: Path = REGISTRATION_TEMPLATES.brain_mask_2mm,
     func_template_ref: Path = REGISTRATION_TEMPLATES.bold_ref,
+    vmhc: bool = False,
     runner_config: RunnerConfig | None = None,
 ) -> None:
     """Run the functional pipeline for all matching subjects/sessions.
@@ -120,6 +158,7 @@ def run(
         func_template: Brain template for functional resampling (default: MNI152 2 mm).
         func_template_mask: Brain mask for functional masking (default: MNI152 2 mm).
         func_template_ref: BOLD reference image for functional masking.
+        vmhc: Also produce symmetric-space outputs for VMHC.
         runner_config: Execution backend configuration.
     """
     config = runner_config or RunnerConfig()
@@ -138,15 +177,19 @@ def run(
         pl.col("space").is_null(),
     )
 
-    for _, sub_ses_group in tqdm(
-        df.group_by(SUB_SES_QUERY, maintain_order=True), disable=not verbose
-    ):
+    sessions = []
+    for _, sub_ses_group in df.group_by(SUB_SES_QUERY, maintain_order=True):
         pipe_ctx = RunContext(
             sub=sub_ses_group["sub"][0],
             ses=sub_ses_group["ses"][0] or None,
             output_dir=output_dir,
         )
         session = load_session(sub_ses_group, pipe_ctx.sub, pipe_ctx.ses)
+        sessions.append((pipe_ctx, session))
+
+    _check_anat_inputs(sessions, vmhc=vmhc)
+
+    for pipe_ctx, session in tqdm(sessions, disable=not verbose):
         process_session(
             session,
             pipe_ctx,
@@ -155,6 +198,7 @@ def run(
             func_template=func_template,
             func_template_mask=func_template_mask,
             func_template_ref=func_template_ref,
+            vmhc=vmhc,
         )
         pipe_ctx.ensure_dataset_description()
 
