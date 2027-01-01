@@ -11,12 +11,12 @@ dependencies = [
   "matplotlib>=3.11.2",
   "nibabel>=5.5.0",
   "niwrap>=0.9.3,<1.0",
-  "numpy>=2.5.5",
+  "numpy>=2.6.0",
   "polars>=2.2.0",
   "scipy>=1.18.1",
   "styxcache>=0.2.0,<0.3",
   "styxpodman>=0.1.1",
-  "tqdm>=4.70.1"
+  "tqdm>=4.70.2"
 ]
 
 [project.scripts]
